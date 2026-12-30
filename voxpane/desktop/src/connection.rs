@@ -1,5 +1,6 @@
 use crate::profiles::{Profile, Profiles};
 use crate::{
+    approvals::{self, Sign, Signer},
     client::{startup::ModelFailure, Client},
     state, tray, update, windows,
 };
@@ -137,6 +138,8 @@ pub struct Session {
     pub server: Option<String>,
     pub saved: bool,
     pub active: bool,
+    // The user's login at Gatepane, if this connection has one.
+    pub gate: Option<approvals::Gate>,
     #[cfg(windows)]
     accepted: String,
     #[cfg(windows)]
@@ -161,14 +164,18 @@ impl Connections {
         Ok(self.path.with_file_name(format!("connection-{key}.json")))
     }
 
-    async fn redeem(&self, link: &str) -> Result<(String, Zeroizing<String>)> {
+    // The link can also be the address of Gatepane, where a security key logs in.
+    async fn redeem(&self, link: &str, sign: &Signer) -> Result<(String, Zeroizing<String>)> {
         let link = Zeroizing::new(link.trim().to_owned());
         if let Some(r) = &*self.redeemed.lock().unwrap() {
             if r.link == link {
                 return Ok((r.server.clone(), r.token.clone()));
             }
         }
-        let (server, token) = redeem(&link).await?;
+        let (server, token) = match approvals::address(&link) {
+            Some(url) => approvals::log_in(&url, sign).await?,
+            None => redeem(&link).await?,
+        };
         *self.redeemed.lock().unwrap() = Some(Redeemed {
             link,
             server: server.clone(),
@@ -286,6 +293,50 @@ impl Drop for Switch {
         tray::refresh(&self.0);
         windows::notify_cards(&self.0);
     }
+}
+
+/// Asks for a security key in front of this window.
+pub fn signer(app: &AppHandle, label: &str) -> Signer {
+    let window = app.get_window(label);
+    std::sync::Arc::new(move |wanted: Sign| {
+        let window = window.clone();
+        Box::pin(async move {
+            #[cfg(windows)]
+            {
+                let hwnd = window.context("Window closed")?.hwnd()?.0 as isize;
+                tauri::async_runtime::spawn_blocking(move || {
+                    crate::passkey::Windows(hwnd).sign(&wanted)
+                })
+                .await?
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (window, wanted);
+                bail!("Voxpane can’t use security keys on Linux yet. Use the website of Gatepane.")
+            }
+        })
+    })
+}
+
+// Everything that waits in Gatepane, for as long as this connection is in use.
+fn follow(app: &AppHandle) {
+    let Some(gate) = state(app).connection.gate.clone() else {
+        return;
+    };
+    let handle = app.clone();
+    let task = tauri::async_runtime::spawn(gate.follow(move |waiting| {
+        state(&handle).waiting = waiting;
+        windows::notify_cards(&handle);
+    }));
+    state(app).follower = Some(task);
+}
+
+fn unfollow(app: &AppHandle) {
+    let mut s = state(app);
+    if let Some(task) = s.follower.take() {
+        task.abort();
+    }
+    s.waiting = Default::default();
 }
 
 // The passkey dialog needs a visible window that owns it.
@@ -449,10 +500,11 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
             let (server, token) = match op {
                 "pair" => {
                     let link = value["link"].as_str().context("Missing pairing link")?;
+                    let sign = signer(app, "settings");
                     tokio::select! {
                         biased;
                         _ = &mut cancelled => return Ok(None),
-                        result = config.redeem(link) => result?,
+                        result = config.redeem(link, &sign) => result?,
                     }
                 }
                 #[cfg(windows)]
@@ -468,7 +520,8 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
                 _ => bail!("Unsupported connection option"),
             };
             origin = Some(server.clone());
-            let api = Client::authenticated(server.clone(), &token)?;
+            let (opencode, gate) = approvals::open(&token)?;
+            let api = Client::authenticated(server.clone(), &opencode)?;
             // Do not cancel a passkey dialog, or a switch after committing the selection.
             if op == "select" {
                 if let Some(p) = &mut state(app).progress.pending {
@@ -503,6 +556,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
                     server: Some(server),
                     active: true,
                     saved: op != "pair",
+                    gate,
                     #[cfg(windows)]
                     accepted: accepted.clone(),
                     #[cfg(windows)]
@@ -543,6 +597,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
         task.abort();
         let _ = task.await;
     }
+    unfollow(app);
     let (mut api, session) = next.map_or((None, Session::default()), |(api, s)| (Some(api), s));
     if let Some((api, _)) = &mut api {
         api.cache = crate::cache::connect(app, &session.id);
@@ -578,6 +633,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
         }
     }
     if let Some((api, catalog)) = api {
+        follow(app);
         state(app).listener = Some(tauri::async_runtime::spawn(crate::network(
             app.clone(),
             api,
@@ -603,6 +659,7 @@ pub fn offline(app: &AppHandle) {
 
 pub fn disconnected(app: &AppHandle, error: &anyhow::Error) {
     offline(app);
+    unfollow(app);
     let profile = {
         let mut s = state(app);
         s.catalog = Default::default();

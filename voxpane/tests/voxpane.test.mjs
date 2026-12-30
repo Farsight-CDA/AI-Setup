@@ -210,29 +210,15 @@ const audio = {
 const textModel = { ...audio, id: "text", capabilities: { ...capabilities, input: ["text"] } }
 const models = { list: async () => ({ data: [audio, textModel] }) }
 
-test("voice turns deny approval prompts and preserve question permissions, manual turns and forks", async () => {
-  const get = async ({ sessionID }) => ({ ...voiceInfo("original"), id: sessionID })
-  const messages = []
-  const context = mock(async () => messages)
-  const { hooks, dispose } = await location({}, { context, get })
-  const check = async (effect, action = "shell", sessionID = "original") => {
-    const event = { effect, action, sessionID }
-    await hooks.evaluate(event)
-    return event.effect
-  }
+test("only voice prompts are marked", async () => {
+  const { hooks, dispose } = await location({}, { get: async ({ sessionID }) => ({ ...voiceInfo("original"), id: sessionID }) })
   try {
+    // OpenCode asks before some actions, and Voxpane shows that.
+    expect(hooks.evaluate).toBeUndefined()
     const prompt = { text: "[Voxpane]", files: [{ name: "question.wav" }] }
     const event = { prompt, sessionID: "original", metadata: { existing: 1 } }
     await hooks.prompt(event)
     expect(event.metadata).toEqual({ existing: 1, voxpane: true })
-    messages.push({ type: "user", metadata: event.metadata }, { type: "assistant" })
-    expect(await check("allow")).toBe("allow")
-    expect(context).not.toHaveBeenCalled()
-    expect(await check("ask")).toBe("deny")
-    expect(await check("ask", "read")).toBe("deny")
-    expect(await check("allow", "question")).toBe("allow")
-    expect(await check("ask", "question")).toBe("ask")
-    expect(await check("deny", "question")).toBe("deny")
     const spoken = { sessionID: "original", prompt: { ...prompt, text: "[Voxpane]" }, metadata: { voxpaneQuestion: 'Push "now"?' } }
     await hooks.prompt(spoken)
     expect(spoken.metadata.voxpane).toBe(true)
@@ -240,25 +226,29 @@ test("voice turns deny approval prompts and preserve question permissions, manua
     const manual = { sessionID: "original", prompt: { text: "Queued manual prompt" } }
     await hooks.prompt(manual)
     expect(manual.metadata.voxpane).toBe(false)
-    expect(await check("ask")).toBe("deny")
-    messages.push({ type: "idle" })
-    expect(await check("ask")).toBe("ask")
-    messages.splice(0, messages.length, { type: "compaction" })
-    listMessages.mockReset()
-    listMessages.mockResolvedValueOnce({ data: messages, cursor: { next: "older" } })
-      .mockResolvedValueOnce({ data: [{ type: "user", metadata: event.metadata }], cursor: { next: "unused" } })
-      .mockResolvedValueOnce({ data: [{ type: "idle" }, { type: "user", metadata: event.metadata }], cursor: { next: "unused" } })
-    expect(await check("ask")).toBe("deny")
-    expect(await check("ask")).toBe("ask")
-    expect(listMessages).toHaveBeenCalledTimes(3)
-    for (const [, options] of listMessages.mock.calls) expect(options.headers).toEqual(mediaRefs.headers)
-    messages.push({ type: "user", metadata: manual.metadata })
-    expect(await check("ask")).toBe("ask")
-    expect(await check("allow", "question")).toBe("allow")
-    expect(await check("ask", "read", "fork")).toBe("ask")
     const other = { sessionID: "other", prompt }
     await hooks.prompt(other)
     expect(other.metadata).toBeUndefined()
+  } finally {
+    dispose()
+  }
+})
+
+test("voice_update shows what OpenCode asks for, also for subagents", async () => {
+  const { handlers, dispose } = await location()
+  service.session = {
+    get: async ({ sessionID }) => ({ ...voiceInfo(sessionID), title: "", time: {} }), ...idleSession,
+    form: { list: async () => [] },
+  }
+  service.experimental = { job: { list: async () => [{ kind: "subagent", sessionID: "ses_child" }] } }
+  const asked = { id: "per_1", sessionID: "ses_child", action: "shell", resources: ["ssh-add *"], metadata: { command: "ssh-add -l" } }
+  service.permission = { list: async ({ sessionID }) => sessionID === "ses_child" ? [asked] : [] }
+  listMessages.mockResolvedValue({ data: [{ type: "user", id: "msg_user", metadata: { voxpane: true }, time: { created: 0 } }], cursor: {} })
+  try {
+    const result = await handlers.voice_update({ sessions: [{ id: "ses_a" }] }, context)
+    await validate(rpc.methods.voice_update.output, result)
+    expect(result.sessions[0].question).toEqual({ id: "per_1", fields: [],
+      approval: { from: "OpenCode", title: "Run a command", details: "", text: "ssh-add -l", sessionId: "ses_child" } })
   } finally {
     dispose()
   }

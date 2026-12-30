@@ -47,8 +47,27 @@ export interface Step {
 
 export const PAIR = "pair"
 
+// Where a security key logs in and connects the devbox at the same time
+const GATEPANE = "gatepane.nodes.farsight-cda.de"
+export const gatepane = () => localStorage.getItem("gatepane") ?? GATEPANE
+
+export type Access = { link: string; host: string; login?: boolean }
+/** Accepts the address of Gatepane or a pairing link. */
+export function access(text: string): Access | { error: string } {
+  const address = text.trim()
+  // The content of a QR code is JSON.
+  if (address.startsWith("{") || address.includes("/auth/connect/")) return pairingLink(address)
+  try {
+    const url = new URL(/^[a-z]+:\/\//i.test(address) ? address : `https://${address}`)
+    if (url.protocol === "https:" && !url.username && !url.password && /[.:]/.test(url.host)) return { link: url.origin, host: url.host, login: true }
+  } catch {
+    // Neither of both
+  }
+  return { error: "This is neither the address of Gatepane nor a pairing link." }
+}
+
 /** Accepts the link itself or the content of the QR code, which lists the code and all addresses. */
-export function pairingLink(text: string): { link: string; host: string } | { error: string } {
+function pairingLink(text: string): { link: string; host: string } | { error: string } {
   const unknown = { error: "This is not a pairing link." }
   let urls = [text.trim()]
   try {
@@ -84,7 +103,7 @@ export function problem(target: Target, failure: Failure): Problem {
       : { icon: "plug", title: "Update the devbox", versions, fix: "retry", accept }
   }
   if (failure.kind === "denied" || models?.status === 401 || models?.status === 403) {
-    return { icon: "locked", title: `${target.name} needs a new link`, fix: "pair" }
+    return { icon: "locked", title: `Connect ${target.name} again`, fix: "pair" }
   }
   if (failure.kind === "offline" || models?.network) return { icon: "offline", title: `Can’t reach ${target.name}`, fix: "retry" }
   return { icon: "models", title: `Can’t open ${target.name}`, hint: failure.detail, fix: "retry" }

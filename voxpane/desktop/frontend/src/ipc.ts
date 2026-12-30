@@ -90,6 +90,8 @@ interface Card extends Snapshot {
   progress: import("./progress").Progress[]
   failedTurn: import("./progress").TurnFailure | null
   question?: import("./question").Question | null
+  // Approvals that belong to no open conversation
+  elsewhere: import("./approval").Elsewhere | null
   upload?: import("./upload").Upload | null
   session: string | null
   count: number
@@ -164,6 +166,8 @@ type Actions = {
   stop: []
   draft: [draft: import("./question").Draft | null]
   discardTake: [draft: import("./question").Draft]
+  // Opens the website of Gatepane.
+  approvals: [link?: string]
   answer: [value: { id: string } & import("./question").Reply]
 }
 

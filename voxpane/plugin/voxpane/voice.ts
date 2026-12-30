@@ -289,25 +289,6 @@ export async function registerVoice(ctx: Plugin.Context) {
       console.warn("Voxpane could not save the conversation title", error)
     }
   }
-
-  // Check the delivered turn, not a queued prompt or the session's origin.
-  await ctx.permission.hook("evaluate", async event => {
-    if (event.effect !== "ask" || event.action === "question") return
-    if (!await voice(event.sessionID)) return
-    const messages = await ctx.session.context({ sessionID: event.sessionID })
-    let current = messages.findLast(message => message.type === "user" || message.type === "idle" || retried(message))
-    if (!current && messages.some(message => message.type === "compaction")) {
-      // Unlike publication, permission restrictions end at the first idle boundary.
-      for await (const message of history(await serviceClient(), event.sessionID, 12)) {
-        if (message.type !== "user" && message.type !== "idle" && !retried(message)) continue
-        current = message
-        break
-      }
-    }
-    if (!current || (!retried(current) && (current.type !== "user" || current.metadata?.voxpane !== true))) return
-    event.effect = "deny"
-    event.message = "Approval is unavailable during voice requests."
-  })
 }
 
 // The plugin context exposes compacted context only. Read durable messages and
@@ -470,7 +451,7 @@ export async function readUpdate(client: OpenCodeClient, sessionID: string, afte
     const current = await client.session.get({ sessionID }, { signal })
     if (info.time.idle === current.time.idle && info.time.busy === current.time.busy) {
       const model = current.model ? modelChoice(current.model) : ""
-      const question = busy ? await pendingQuestion(client, sessionID, signal) : null
+      const question = busy ? await pendingQuestion(client, sessionID, signal) ?? await pendingApproval(client, [sessionID, ...owners], signal) : null
       if ("progress" in result && (!running || question)) Object.assign(result, { progress: [], progressText: null })
       return { ...result, ...(request && { since: busy ? since ?? null : null }),
         title: current.title ?? "", model, busy, owners, question }
@@ -493,6 +474,24 @@ async function pendingQuestion(client: OpenCodeClient, sessionID: string, signal
     options: (f.options ?? []).map(o => ({ value: o.value, text: o.description ?? "" })),
   }])
   return { id: form.id, fields }
+}
+
+const permissions: Record<string, string> = {
+  shell: "Run a command", read: "Read a file", edit: "Change a file", write: "Write a file", external_directory: "Use a folder outside the project",
+}
+
+// OpenCode asks before some actions, also for subagents, which people don't see otherwise.
+async function pendingApproval(client: OpenCodeClient, sessions: string[], signal: AbortSignal) {
+  for (const sessionID of new Set(sessions)) {
+    const [request] = await client.permission.list({ sessionID }, { signal })
+    if (!request) continue
+    const { id, action, resources, message, metadata } = request
+    const command = typeof metadata?.command === "string" ? metadata.command : ""
+    return { id, fields: [], approval: {
+      from: "OpenCode", title: permissions[action] ?? `Use ${action}`, details: message ?? "", text: command || resources.join("\n"), sessionId: sessionID,
+    } }
+  }
+  return null
 }
 
 // A step can spend most of its time waiting for a tool, before finish is set.

@@ -40,6 +40,10 @@ p, footer, label { color: #bec4d7; line-height: 1.5; overflow-wrap: anywhere }
 .connectView [role=alert]:not(.message) { color: #ffba73 }
 .connectView .message[role=alert] { color: inherit; font-size: inherit }
 #pairCommand, #naming .profiles { width: 100% }
+#address { width: 100%; text-align: left; font-size: 14px }
+#address input { display: block; width: 100%; margin-top: 6px }
+#linkHint { display: grid; gap: 10px; width: 100%; padding-bottom: 12px }
+#linkHint p { margin: 0; font-size: 14px }
 .choices button { min-height: 54px; border-radius: 17px; font-size: 16px; font-weight: 600; background: #2a3140 }
 .choices .primary { background: #a4eff0; color: #07252d }
 .choices .quiet { min-height: 46px; background: transparent; color: #b5bed1 }
@@ -211,6 +215,13 @@ iframe { display: block; border: none; height: 100%; width: 100%; background: #1
 #conversation .question-mic { order: 1 }
 #conversation .question-chip { padding-bottom: max(14px, env(safe-area-inset-bottom)) }
 #conversation .question-chip strong { padding: 10px 15px }
+#conversation #question .question-deny { padding: 12px; font-size: 15px }
+#conversation .approval-spans span { padding: 11px; font-size: 15px }
+#conversation .approval pre { font-size: 13.5px }
+#conversation #elsewhere { flex: none }
+/* Only the last bar has to stay clear of the edge. */
+#conversation #question.collapsed:has(~ #elsewhere:not([hidden])) .question-chip { padding-bottom: 9px }
+#conversation #question:not([hidden], .collapsed) ~ #elsewhere { visibility: hidden }
 .open-session.asking small { color: #ffc870 }
 #overlay { position: absolute; inset: 12px max(14px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 32px) max(14px, env(safe-area-inset-left)); pointer-events: none }
 dialog { margin: auto auto 0; width: min(100%, 640px); max-width: 100%; max-height: 78dvh;

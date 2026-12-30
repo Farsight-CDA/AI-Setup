@@ -10,8 +10,17 @@
   second message.
 - One long request reports all changes, so proxies have to allow a response to take a minute.
 
+- Voxpane talks to Gatepane directly, not through the devbox. So the AI can't change what people see or sign. Which conversation
+  asked is the only thing that comes from the devbox: it decides where a request is shown, not what is allowed.
+- A conversation only shows its own requests. Everything else is one bar in the window used last. It looks like a
+  minimized question and leads to the website.
+- Nobody approves by voice. What OpenCode asks can only be allowed once, because "always" would change its rules for good.
+- The login at Gatepane is sealed together with the token for OpenCode, so there is only one thing to unlock.
+
 ## Open
 
 - The server never deletes files, not even with their conversation.
 - OpenCode refuses recordings above 20 MiB, just under eleven minutes. The apps don't say so beforehand.
+- The login at Gatepane stays valid for up to 30 days after a connection was removed from the app. "Log out everywhere" ends it.
+- On Linux, Voxpane can't use security keys yet, so people log in with a link and approve on the website.
 - Focus, several displays and file dialogs are only tested by hand.

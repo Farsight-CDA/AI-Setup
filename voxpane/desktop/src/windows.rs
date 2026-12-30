@@ -578,7 +578,7 @@ pub fn settings_page(app: &AppHandle, page: &'static str) {
 }
 
 impl crate::State {
-    fn session_label(&self, id: &str) -> Option<String> {
+    pub fn session_label(&self, id: &str) -> Option<String> {
         self.cards
             .iter()
             .find(|(_, c)| c.session.as_deref() == Some(id))
@@ -709,6 +709,9 @@ fn open_behind(app: &AppHandle, mut card: Card, front: Option<String>) -> Result
         if let tauri::WindowEvent::Focused(focused) = event {
             if *focused {
                 let mut s = state(&handle);
+                if s.cards.contains_key(&key) {
+                    s.last_card = key.clone();
+                }
                 if let Some(id) = s
                     .cards
                     .get(&key)
@@ -716,6 +719,11 @@ fn open_behind(app: &AppHandle, mut card: Card, front: Option<String>) -> Result
                     .and_then(|c| c.session.clone())
                 {
                     s.connection.sessions.set_open(&id, true);
+                }
+                let waiting = !s.waiting.is_empty();
+                drop(s);
+                if waiting {
+                    notify_cards(&handle);
                 }
             }
             if let Some(window) = handle.get_window(&key) {
@@ -840,7 +848,7 @@ async fn resume(window: &Popup, index: usize) -> Result<()> {
     let spent = state(app).cards.get(label).is_some_and(|c| {
         !c.busy
             && c.outbox.is_empty()
-            && c.voice.question.is_none()
+            && c.question().is_none()
             && c.pages.iter().all(|p| p.blank)
             && !ids.iter().any(|id| c.session.as_ref() == Some(id))
     });
@@ -983,7 +991,9 @@ pub fn snapshot(
         );
     }
     // Reconcile on the shell thread, without showing or activating the window.
-    let card = s.cards.get_mut(window.label()).ok_or("Unknown window")?;
+    let crate::State { cards, waiting, .. } = &mut *s;
+    let card = cards.get_mut(window.label()).ok_or("Unknown window")?;
+    card.approval = waiting.question(card.session.as_deref()).cloned();
     card.settle_pin();
     if card.desired_pin() != card.view.pinned || card.view.pin_waiting {
         drop(s);
@@ -1005,7 +1015,7 @@ pub fn snapshot(
         "composing":card.composing(),
         "progress":card.voice.progress,"failedTurn":card.failed_turn.as_ref().filter(|_| !card.busy),
         "elapsed":card.elapsed(),"stopping":card.stopping,"interrupted":card.interrupted,
-        "session":card.session,"question":card.voice.question,"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.catalog.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":page}),
+        "session":card.session,"question":card.question(),"elsewhere":s.elsewhere(window.label()),"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.catalog.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":page}),
     )
 }
 
@@ -1248,6 +1258,11 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         }
         return Ok(Value::Null);
     }
+    if op == "approvals" {
+        let url = state(app).waiting.page(value.as_str())?;
+        open::that_detached(url).context("Could not open your browser")?;
+        return Ok(Value::Null);
+    }
     if matches!(op, "draft" | "discardTake") {
         let mut s = state(app);
         let card = s.cards.get_mut(label).context("Card closed")?;
@@ -1419,6 +1434,22 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             .context("Missing conversation")?;
         match op {
             "answer" => {
+                let approval = {
+                    let s = state(app);
+                    let card = s.cards.get(label).context("Card closed")?;
+                    let question = card.question().filter(|q| value["id"] == q.id);
+                    question.filter(|q| q.is_approval()).cloned()
+                };
+                if let Some(question) = approval {
+                    let (api, gate) = (connected(app)?, state(app).connection.gate.clone());
+                    let sign = crate::connection::signer(app, label);
+                    crate::approvals::settle(&question, &value, &api, gate.as_ref(), &sign).await?;
+                    if let Some(c) = state(app).cards.get_mut(label) {
+                        c.voice.question.take_if(|q| q.id == question.id);
+                        c.refresh();
+                    }
+                    return Ok(Value::Null);
+                }
                 let (question, outbox, files, mut takes) = {
                     let mut s = state(app);
                     let card = s.cards.get(label).context("Card closed")?;

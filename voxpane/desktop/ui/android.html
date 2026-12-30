@@ -51,10 +51,11 @@
         <div class="message">
           <svg class="logo" width="92" height="92" aria-hidden="true"><use href="#mark"/></svg>
           <h1 id="pairTitle"></h1>
-          <div id="pairCommand"></div>
+          <label id="address">Gatepane<input id="gatepane" type="url" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="done"></label>
           <p id="linkError" role="alert"></p>
         </div>
         <div id="linkSources" class="choices"></div>
+        <div id="linkHint"><p>Without Gatepane, run this in your devbox:</p><div id="pairCommand"></div></div>
       </div>
     </section>
     <section id="naming" class="settings-page" hidden>
@@ -159,6 +160,7 @@
       </div>
       </div>
       <div id="question" hidden></div>
+      <button id="elsewhere" class="question-chip" hidden></button>
       <div id="opening" aria-hidden="true">
         <div class="splash"><svg width="62" height="62"><use href="#mark"/></svg></div>
       </div>

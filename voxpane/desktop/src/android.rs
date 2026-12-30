@@ -1,5 +1,6 @@
 #![cfg(target_os = "android")]
 
+mod approvals;
 mod cache;
 mod client;
 mod conversation;
@@ -107,6 +108,52 @@ impl Microphone {
     fn take(&self) -> (u32, Vec<i16>) {
         std::mem::take(&mut *self.samples.lock().unwrap())
     }
+}
+
+// The user's login at Gatepane and what waits there. Separate from the connection, which can be busy for long.
+#[derive(Default)]
+struct Gatepane {
+    gate: Option<approvals::Gate>,
+    task: Option<tauri::async_runtime::JoinHandle<()>>,
+    waiting: approvals::Waiting,
+}
+
+type Approvals = std::sync::Mutex<Gatepane>;
+
+fn follow(app: &tauri::AppHandle, gate: Option<approvals::Gate>) {
+    let state = app.state::<Approvals>();
+    let mut s = state.lock().unwrap();
+    if let Some(task) = s.task.take() {
+        task.abort();
+    }
+    let handle = app.clone();
+    *s = Gatepane {
+        task: gate.clone().map(|gate| {
+            tauri::async_runtime::spawn(gate.follow(move |waiting| {
+                let detail = waiting.all();
+                handle.state::<Approvals>().lock().unwrap().waiting = waiting;
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.eval(format!(
+                        "window.dispatchEvent(new CustomEvent('approvals',{{detail:{detail}}}))"
+                    ));
+                }
+            }))
+        }),
+        gate,
+        // Keep showing it until the new list is here.
+        waiting: std::mem::take(&mut s.waiting),
+    };
+}
+
+fn signer(app: &tauri::AppHandle) -> approvals::Signer {
+    let app = app.clone();
+    Arc::new(move |wanted| {
+        let app = app.clone();
+        Box::pin(async move {
+            let native = app.state::<PluginHandle<Wry>>();
+            Ok(native.run_mobile_plugin_async("sign", wanted).await?)
+        })
+    })
 }
 
 struct AppHost {
@@ -270,6 +317,7 @@ impl Connection {
                     cache::forget(app, id);
                     if id == self.profile {
                         *self = Self::default();
+                        follow(app, None);
                     }
                 }
                 return Ok(result);
@@ -278,14 +326,25 @@ impl Connection {
                 self.all_sent()?;
                 let cancelled = CANCEL.notified();
                 tokio::pin!(cancelled);
-                let (profile, server, mut api, catalog, token) = if op == "pair" {
+                let (profile, server, catalog, token) = if op == "pair" {
                     let link = input["link"].as_str().unwrap_or_default();
+                    // It can also be the address of Gatepane, where a security key logs in.
+                    let sign = signer(app);
+                    let connect = async {
+                        match approvals::address(link) {
+                            Some(url) => approvals::log_in(&url, &sign).await,
+                            None => client::redeem(link).await,
+                        }
+                    };
                     let (server, token) = tokio::select! {
                         biased;
                         () = &mut cancelled => return Ok(Value::Null),
-                        result = client::redeem(link) => result?,
+                        result = connect => result?,
                     };
-                    let api = Client::authenticated(server.clone(), &token)?;
+                    let name = match input["name"].as_str() {
+                        Some(name) if !name.is_empty() => name,
+                        _ => server.trim_start_matches("https://"),
+                    };
                     // Without an ID, the link adds a new connection.
                     let id = match input["id"].as_str() {
                         Some(id) if !id.is_empty() => id.to_owned(),
@@ -297,11 +356,11 @@ impl Connection {
                             json!({
                                 "action":"pair","id":id,"server":server,"token":token.as_str(),
                                 "mode":input["mode"].as_str().unwrap_or("session"),
-                                "name":input["name"].as_str().unwrap_or_default()
+                                "name":name
                             }),
                         )
                         .await?;
-                    (id, server, api, catalog, token)
+                    (id, server, catalog, token)
                 } else {
                     let mut catalog: Value = native
                         .run_mobile_plugin_async(
@@ -319,9 +378,10 @@ impl Connection {
                     let token = zeroize::Zeroizing::new(
                         saved["token"].as_str().context("Pair again")?.to_owned(),
                     );
-                    let api = Client::authenticated(server.into(), &token)?;
-                    (id.to_owned(), server.to_owned(), api, catalog, token)
+                    (id.to_owned(), server.to_owned(), catalog, token)
                 };
+                let (opencode, gate) = approvals::open(&token)?;
+                let mut api = Client::authenticated(server.clone(), &opencode)?;
                 // Keep the previous connection intact until the destination is usable.
                 let accepted = input["accepted"].as_str().unwrap_or_default();
                 let available = tokio::select! {
@@ -373,6 +433,7 @@ impl Connection {
                     listening_model,
                     ..Self::default()
                 };
+                follow(app, gate);
                 return Ok(
                     json!({"server":self.server,"models":self.catalog.models,"settings":settings,
                     "id":self.profile,"profiles":catalog["profiles"],"warning":catalog["warning"]}),
@@ -593,7 +654,12 @@ impl Connection {
                 let session = input["session"].as_str().context("No conversation")?;
                 ensure!(response::id(session, "ses_"), "Invalid session ID");
                 let id = input["id"].as_str().context("Missing question")?;
-                api.dismiss(session, id).await?;
+                if response::id(id, "per_") {
+                    // It can belong to a subagent, which ends with the turn.
+                    api.interrupt(session).await?;
+                } else {
+                    api.dismiss(session, id).await?;
+                }
                 Ok(Value::Null)
             }
             "stop" => {
@@ -677,6 +743,20 @@ async fn answer(
     connection: &Mutex<Connection>,
     mut input: Value,
 ) -> Result<Value> {
+    let approval = {
+        let c = connection.lock().await;
+        let state = app.state::<Approvals>();
+        let gatepane = state.lock().unwrap();
+        let own = c.voice.question.as_ref();
+        let own = own.filter(|q| input["id"] == q.id && q.is_approval());
+        own.or_else(|| gatepane.waiting.find(&input["id"]))
+            .map(|q| (q.clone(), c.api.clone(), gatepane.gate.clone()))
+    };
+    if let Some((question, api, gate)) = approval {
+        let api = api.context("Connect first")?;
+        approvals::settle(&question, &input, &api, gate.as_ref(), &signer(app)).await?;
+        return Ok(Value::Null);
+    }
     let files = Arc::new(client::uploads(input["files"].take())?);
     let (host, session, question, mut takes, shown) = {
         let mut c = connection.lock().await;
@@ -749,6 +829,19 @@ async fn voice(
         WAKE.notify_one();
         return Ok(Value::Null);
     }
+    if op == "approvals" {
+        let page = app
+            .state::<Approvals>()
+            .lock()
+            .unwrap()
+            .waiting
+            .page(input["link"].as_str());
+        let url = page.map_err(|e| e.to_string())?;
+        return native
+            .run_mobile_plugin_async::<Value>("browser", json!({ "url": url }))
+            .await
+            .map_err(|e| e.to_string());
+    }
     if op == "releases" {
         return native
             .run_mobile_plugin_async::<Value>(
@@ -810,13 +903,20 @@ pub fn run() {
     resources::register(tauri::Builder::default())
         .manage(Mutex::new(Connection::default()))
         .manage(Microphone::new())
+        .manage(Approvals::default())
         .setup(|app| {
             cache::setup(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::Suspended => cache::foreground(window.app_handle(), false),
-            tauri::WindowEvent::Resumed => cache::foreground(window.app_handle(), true),
+            tauri::WindowEvent::Resumed => {
+                let app = window.app_handle();
+                cache::foreground(app, true);
+                // Android may have cut the connection in the background without telling.
+                let gate = app.state::<Approvals>().lock().unwrap().gate.clone();
+                follow(app, gate);
+            }
             _ => {}
         })
         .plugin(

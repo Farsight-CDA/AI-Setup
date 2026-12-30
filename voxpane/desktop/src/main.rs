@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod approvals;
 mod audio;
 mod cache;
 mod client;
@@ -121,6 +122,8 @@ struct Card {
     // The question on screen and recordings for its parts.
     draft: serde_json::Value,
     takes: client::Takes,
+    // What this conversation wants to do through Gatepane.
+    approval: Option<Question>,
 }
 
 #[derive(Default)]
@@ -147,6 +150,11 @@ struct State {
     settings_switch: Option<String>,
     switching: bool,
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
+    follower: Option<tauri::async_runtime::JoinHandle<()>>,
+    // What waits in Gatepane, also for conversations that aren't open here.
+    waiting: approvals::Waiting,
+    // The conversation used last tells about the others.
+    last_card: String,
     client: Option<Client>,
     catalog: Catalog,
     listening_model: String,
@@ -350,9 +358,14 @@ impl Card {
     fn automatic_pin(&self) -> bool {
         self.view.fixed_pin.unwrap_or_else(|| {
             self.composing()
-                || self.voice.question.is_some()
+                || self.question().is_some()
                 || (!self.busy && (!self.pages.is_empty() || self.failed_turn.is_some()))
         })
+    }
+
+    /// What the user has to answer or approve first.
+    fn question(&self) -> Option<&Question> {
+        self.voice.question.as_ref().or(self.approval.as_ref())
     }
 
     // Read the conversation again, even if the server has no news.
@@ -417,6 +430,22 @@ impl Card {
 }
 
 impl State {
+    // What waits in Gatepane and belongs to no open conversation. Only one window shows it.
+    fn elsewhere(&self, label: &str) -> Value {
+        let open = |label: &str| self.cards.get(label).is_some_and(|c| !c.hidden);
+        let shown = if open(&self.last_card) {
+            Some(self.last_card.as_str())
+        } else {
+            let labels = self.cards.keys().map(String::as_str);
+            labels.filter(|label| open(label)).min()
+        };
+        if shown != Some(label) {
+            return Value::Null;
+        }
+        self.waiting
+            .elsewhere(|id| self.session_label(id).is_some_and(|label| open(&label)))
+    }
+
     fn default_model(&self) -> Result<String> {
         if self.prefs.model.is_empty() {
             Ok(self

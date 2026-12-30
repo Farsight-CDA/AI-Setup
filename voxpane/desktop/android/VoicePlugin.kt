@@ -613,6 +613,17 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
     }
 
     @Command
+    fun sign(invoke: Invoke) {
+        (host as MainActivity).lifecycleScope.launch {
+            try {
+                invoke.resolve(JSObject(vault.sign(invoke.getArgs()).toString()))
+            } catch (e: Exception) {
+                invoke.reject(vault.failure(e))
+            }
+        }
+    }
+
+    @Command
     fun profile(invoke: Invoke) {
         (host as MainActivity).lifecycleScope.launch {
             try {

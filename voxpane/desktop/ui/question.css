@@ -57,6 +57,29 @@
 #question .question-send, .question-chip strong { flex: none; padding: 7px 13px; background: #92bcff; color: #12243e; border-radius: 8px; font-size: 14px; font-weight: 600 }
 #question.live :is(.question-options, .question-head) { opacity: .4; pointer-events: none }
 .live .question-hint { color: #ffb9ae }
+/* Approvals */
+#question:not(.approving) .question-deny, .approving :is(.question-mic, .question-wave) { display: none !important }
+#question .question-deny { flex: none; padding: 7px 12px; color: #b7c3d8; font-size: 14px; font-weight: 600 }
+.approving .question-head > b { font-size: 13px }
+.strict .question-send { background: #e9b85a !important; color: #251900 !important }
+.approval pre { margin: 0; padding: 10px 12px; border: 1px solid #ffffff14; border-radius: 10px; background: #141c29; font: 12.5px/1.55 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text }
+.approval mark { padding: 0 2px; border-radius: 3px; background: #6b2a24; color: inherit }
+.approval-note { padding: 8px 12px; border-left: 3px solid #5f86c2; border-radius: 0 10px 10px 0; background: #ffffff0d; white-space: pre-wrap; overflow-wrap: anywhere }
+.approval-note small { display: block; color: #a9b6cc; font-size: 12px }
+.approval-details { margin: 0; color: #c9d3e4; font-size: 13.5px; line-height: 1.4; overflow-wrap: anywhere }
+.approval ul { margin: 0; padding: 0; list-style: none; border: 1px solid #ffffff14; border-radius: 10px; background: #2c3950 }
+.approval li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; overflow-wrap: anywhere }
+.approval li + li { border-top: 1px solid #ffffff14 }
+.approval li small { flex: none; color: #a9b6cc; font-size: 12px }
+#question .approval-link { align-self: flex-start; padding: 6px 0; color: #92bcff; font-size: 13.5px; font-weight: 600; text-decoration: underline }
+.approval-spans { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; flex: none; margin-top: 10px; padding: 3px; border-radius: 10px; background: #141c29 }
+.approval-spans label { position: relative; display: block; margin: 0; padding: 0 }
+.approval-spans input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer }
+.approval-spans span { display: block; padding: 6px; border-radius: 8px; color: #b7c3d8; font-size: 13.5px; text-align: center }
+.approval-spans input:checked + span { background: #35507a; color: #eef1f7 }
+.approval-spans input:focus-visible + span { outline: 2px solid #92bcff }
+
 .question-wave { display: none; align-items: center; gap: 2px; height: 17px }
 .live .question-wave { display: flex }
 .question-wave i { width: 2.5px; height: 6px; border-radius: 3px; background: salmon; animation: question-wave .5s alternate infinite }
@@ -67,9 +90,12 @@
 .question-error { flex: none; margin-top: 8px; color: #ffb1b1; font-size: 13px; overflow-wrap: anywhere }
 .question-error:empty { display: none }
 
-#question .question-chip { display: flex; align-items: center; gap: 11px; width: 100%; padding: 9px 16px; text-align: left; background: #2a3b57;
-  border-top: 1px solid #6284b8; border-radius: 0; font-weight: 400 }
+/* The minimized question, and a bar of the same kind for approvals of other conversations */
+:is(#question, body) .question-chip { display: flex; align-items: center; gap: 11px; width: 100%; padding: 9px 16px; text-align: left; background: #2a3b57;
+  border: 0; border-top: 1px solid #6284b8; border-radius: 0; color: #eef1f7; font: inherit; font-weight: 400; cursor: pointer }
 .question-chip > i { flex: none; width: 22px; height: 22px; border-radius: 50%; background: #ffb454; color: #2b1a00; font: 700 13px/22px system-ui; text-align: center }
 .question-chip > span { flex: 1; min-width: 0 }
 .question-chip b { display: block; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .question-chip small { display: block; color: #b7c3d8; font-size: 12.5px }
+.question-chip:focus-visible { outline: 2px solid #92bcff; outline-offset: -2px }
+#elsewhere[hidden] { display: none }

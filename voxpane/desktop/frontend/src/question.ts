@@ -1,11 +1,16 @@
+import { approvalView, type Approval } from "./approval"
+
 type Field = { key: string; title: string; text: string; multiple: boolean; options: { value: string; text: string }[] }
-export interface Question { id: string; fields: Field[] }
+// Instead of fields, it can be something to approve.
+export interface Question { id: string; fields: Field[]; approval?: Approval }
 // Recordings stay in the native app until the whole question is submitted. Only their keys are listed here.
 export type Reply = { answer: Record<string, string | string[]>; voice: string[] }
 export type Draft = { id: string; key: string }
 
 type Hooks = {
   submit: (id: string, reply: Reply) => Promise<void>
+  // Opens a page of Gatepane in the browser.
+  website: (link: string) => Promise<void>
   discard: (draft: Draft) => Promise<void>
   // The step a new recording would answer.
   step?: (draft: Draft | null) => void
@@ -23,7 +28,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
 }
 
 // Questions from the agent, one at a time, in a dialog over the current answer.
-export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, discard, step: moved, change }: Hooks) {
+export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, website, discard, step: moved, change }: Hooks) {
   panel.innerHTML = `<div class="question-dialog" role="dialog" aria-label="Question from the agent">
     <div class="question-head">
       <b>Question</b>
@@ -39,6 +44,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
       <span class="question-wave" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <span class="question-hint"></span>
       <button class="question-discard" aria-label="Discard recording">Discard</button>
+      <button class="question-deny">Deny</button>
       <button class="question-send"></button>
     </div>
   </div>
@@ -57,9 +63,19 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
   // The next question can appear before the previous submission finishes.
   let submitting = false
   let replies = new Map<string, Set<string> | "voice">()
+  let span = (): string | undefined => undefined
 
   const field = () => current!.fields[step]
   const last = () => step === current!.fields.length - 1
+
+  async function decide(decision: "approve" | "deny") {
+    if (!current?.approval || submitting) return
+    const { id, approval } = current
+    const limit = decision === "approve" ? span() : undefined
+    if (approval.strict && decision === "approve") $("hint").textContent = "Touch your YubiKey"
+    await deliver(id, { answer: { decision, ...(limit && { for: limit }) }, voice: [] })
+    if (current?.id === id) update()
+  }
 
   async function send() {
     if (!current || submitting) return
@@ -70,13 +86,21 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
       if (value === "voice") reply.voice.push(key)
       else if (value) reply.answer[key] = multiple ? [...value] : [...value][0]
     }
+    await deliver(id, reply)
+  }
+
+  async function deliver(id: string, reply: Reply) {
     error.textContent = ""
     submitting = dialog.inert = true
     try {
       await submit(id, reply)
       settle(id)
     } catch (e) {
-      if (current?.id === id) error.textContent = String(e)
+      if (current?.id === id) {
+        error.textContent = String(e)
+        // Make room for it.
+        change?.()
+      }
     } finally {
       submitting = dialog.inert = false
     }
@@ -95,9 +119,14 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
     moved?.({ id: current.id, key: field().key })
   }
 
+  // What a recording would answer. Nobody approves by voice.
+  function draft(): Draft | null {
+    return current && !current.approval ? { id: current.id, key: field().key } : null
+  }
+
   function peek(collapsed: boolean) {
     panel.classList.toggle("collapsed", collapsed)
-    moved?.(collapsed || !current ? null : { id: current.id, key: field().key })
+    moved?.(collapsed ? null : draft())
     change?.()
   }
 
@@ -161,8 +190,24 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
   }
 
   function update() {
+    const approval = current?.approval
+    panel.classList.toggle("approving", !!approval)
+    panel.classList.toggle("strict", !!approval?.strict)
+    dialog.querySelector(".question-head > b")!.textContent = approval?.from ?? "Question"
+    dialog.setAttribute("aria-label", approval ? "Approval" : "Question from the agent")
+    chip.querySelector("strong")!.textContent = approval ? "Look" : "Answer"
     if (!current) return
     const { fields } = current
+    if (approval) {
+      panel.classList.remove("many", "spoken")
+      confirm.hidden = confirm.disabled = false
+      confirm.textContent = approval.strict ? "Approve with YubiKey" : "Approve"
+      $("discard").hidden = true
+      $("hint").textContent = ""
+      chip.querySelector("b")!.textContent = approval.title
+      chip.querySelector("small")!.textContent = "Waiting for your approval"
+      return
+    }
     const many = fields.length > 1
     panel.classList.toggle("many", many)
     panel.classList.toggle("live", live)
@@ -196,11 +241,11 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
 
   // Without a page behind it the question takes the place of the answer.
   function render(next: Question | null | undefined, page = true) {
-    if (next?.id === settled || !next?.fields.length) next = null
+    if (next?.id === settled || !(next?.approval || next?.fields.length)) next = null
     const bare = !!next && !page
     if (current?.id === next?.id && panel.classList.contains("bare") === bare) return
     panel.classList.toggle("bare", bare)
-    const label = bare ? "Minimize question" : "Show page"
+    const label = bare ? "Minimize" : "Show page"
     $("peek").title = label
     $("peek").setAttribute("aria-label", label)
     $("peek").querySelector("span")!.textContent = label
@@ -212,14 +257,20 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
       panel.classList.remove("collapsed")
       dialog.inert = submitting
       sizes.disconnect()
-      list.replaceChildren(...current?.fields.map(build) ?? [])
+      if (current?.approval) {
+        const { view, scroll, span: chosen } = approvalView(current.approval, link => { website(link).catch(e => { error.textContent = String(e) }) })
+        scroll.onscroll = () => fade(scroll)
+        sizes.observe(scroll)
+        span = chosen
+        list.replaceChildren(view)
+      } else list.replaceChildren(...current?.fields.map(build) ?? [])
       steps.replaceChildren(...current?.fields.map((_, i) => {
         const mark = element("button", "")
         mark.onclick = () => go(i)
         return mark
       }) ?? [])
       update()
-      moved?.(current && { id: current.id, key: field().key })
+      moved?.(draft())
     }
     panel.hidden = !current
     change?.()
@@ -227,7 +278,8 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
 
   back.onclick = () => go(step - 1)
   forward.onclick = () => go(step + 1)
-  confirm.onclick = () => last() ? void send() : go(step + 1)
+  $("deny").onclick = () => void decide("deny")
+  confirm.onclick = () => current?.approval ? void decide("approve") : last() ? void send() : go(step + 1)
   $("discard").onclick = () => { if (current) void choose(field()) }
   $("peek").onclick = () => peek(true)
   chip.onclick = () => peek(false)
@@ -248,7 +300,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
       update()
       if (field().key === key && !last()) go(step + 1)
     },
-    get draft(): Draft | null { return current && { id: current.id, key: field().key } },
+    get draft() { return draft() },
     get multipart() { return !!current && current.fields.length > 1 },
     // Some parts were answered by voice but not sent yet.
     get recorded() { return !!current && [...replies.values()].includes("voice") },

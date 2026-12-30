@@ -14,6 +14,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetPublicKeyCredentialOption
 import androidx.credentials.PublicKeyCredential
+import com.yubico.yubikit.fido.client.PinRequiredClientError
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
@@ -122,7 +123,7 @@ internal class ConnectionVault(private val host: MainActivity) {
     private suspend fun operation(record: JSONObject, encrypt: Boolean): Cipher {
         val device = record.getString("mode") == "device"
         val key = if (record.getString("mode") == "yubikey")
-            withSecurityKey(host, encrypt) { passkey(record, encrypt, it) }
+            withSecurityKey(host, if (encrypt) "Set up YubiKey" else "Unlock with YubiKey") { passkey(record, encrypt, it) }
         else if (!device) passkey(record, encrypt)
         else if (encrypt) createKey(record.getString("alias"))
         else keystore().getKey(record.getString("alias"), null) as SecretKey
@@ -250,6 +251,17 @@ internal class ConnectionVault(private val host: MainActivity) {
             }
             else -> error("Unknown operation")
         }
+    }
+
+    /** Signs with a security key what Gatepane wants to confirm. */
+    suspend fun sign(wanted: JSONObject): JSONObject {
+        val title = wanted.getString("reason")
+        if (!wanted.getBoolean("pin")) try {
+            return withSecurityKey(host, null) { it.sign(wanted) }
+        } catch (_: PinRequiredClientError) {
+            // This key is set up to always ask for it.
+        }
+        return withSecurityKey(host, title) { it.sign(wanted) }
     }
 
     fun failure(e: Exception) = when (e) {

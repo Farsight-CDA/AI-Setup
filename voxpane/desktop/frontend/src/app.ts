@@ -1,5 +1,5 @@
 import { action, asset, snapshot, type Outage, type Page, type Preferences, type Settings } from "./ipc"
-import { PAIR, bridge, pairingLink, problem, showProblem, showWaiting, terminal, type Failure, type Problem, type Step, type Target } from "./connect"
+import { PAIR, access, bridge, gatepane, problem, showProblem, showWaiting, terminal, type Failure, type Problem, type Step, type Target } from "./connect"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
 import { answerDocument } from "./answer"
@@ -8,6 +8,7 @@ import { settingsTabs } from "./tabs"
 import { icon } from "./statusIcon"
 import { attachments } from "./attachments"
 import { questions, type Draft } from "./question"
+import { showElsewhere } from "./approval"
 import { uploads, type Upload } from "./upload"
 import { countdown, duration, onTryAgain, showProgress, trouble, type TurnFailure } from "./progress"
 import { keyStep } from "./zoom"
@@ -193,14 +194,22 @@ function askForLink(id = "") {
   menu.hidePopover()
   if ($("connection").hidden) $("connectionTab").click()
   renewing = id
+  // Voxpane can't use security keys on Linux yet.
+  if (!$("link").value && latest.windows) $("link").value = gatepane()
+  linkChanged()
   open("link")
   $("link").focus()
+  $("link").select()
 }
 $("addProfile").onclick = $("switchAdd").onclick = () => askForLink()
 function linkChanged(reason = "") {
   $("linkError").textContent = reason
   $("link").toggleAttribute("aria-invalid", !!reason)
-  ;($("submitLink") as HTMLButtonElement).disabled = !$("link").value.trim()
+  const button = $("submitLink") as HTMLButtonElement
+  const parsed = access($("link").value)
+  const login = "login" in parsed && parsed.login
+  button.disabled = !$("link").value.trim()
+  button.replaceChildren(...(login ? [icon("yubikey"), "Log in with YubiKey"] : ["Connect"]))
 }
 $("link").oninput = () => linkChanged()
 $("link").onkeydown = e => { if (e.key === "Enter") return pair() }
@@ -210,13 +219,14 @@ $("paste").onclick = async () => {
   $("link").focus()
 }
 async function pair(accepted?: string) {
-  const parsed = pairingLink($("link").value)
+  const parsed = access($("link").value)
   if ("error" in parsed) return linkChanged(parsed.error)
   if (connecting) return
   connecting = true
   linkChanged()
   const id = renewing, name = profileOf(id)?.name ?? parsed.host
-  showWaiting($("pairStage"), name, "server", [{ label: "Cancel", quiet: true, run: () => action("cancelConnect") }])
+  showWaiting($("pairStage"), name, "server", [{ label: "Cancel", quiet: true, run: () => action("cancelConnect") }],
+    parsed.login ? "Confirm with your YubiKey" : "")
   open("stage")
   let connected = false, failure = ""
   try {
@@ -229,10 +239,11 @@ async function pair(accepted?: string) {
   await refresh()
   if (connected) {
     $("link").value = ""
+    if (parsed.login) localStorage.setItem("gatepane", parsed.host)
     linkChanged()
     // Only Windows can keep a remote connection.
     if (!latest.windows) return $("currentTab").click()
-    $("newName").value = name
+    $("newName").value = id || !parsed.login ? name : host(latest)
     open("save")
     if (id) await remember()
   } else if (latest.pairing) {
@@ -676,6 +687,7 @@ trigger.onclick = e => {
 const question = $("question")
 const asked = questions(question, answerMic, {
   submit: (id, reply) => action("answer", { id, ...reply }),
+  website: link => action("approvals", link),
   discard: draft => action("discardTake", draft),
   step: draft => { action("draft", draft).catch(error) },
   change: () => { cover().catch(error) },
@@ -726,7 +738,7 @@ async function cover(force = false) {
   requestAnimationFrame(() => requestAnimationFrame(() => { layout()?.catch(error) }))
 }
 function footerHeight() {
-  return document.querySelector("footer")!.offsetHeight || 4
+  return document.querySelector("footer")!.offsetHeight + $("elsewhere").offsetHeight || 4
 }
 function insets() {
   return {
@@ -1007,6 +1019,9 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   $("time").hidden = waiting || s.composing
   document.body.classList.toggle("running", running)
   document.querySelector("footer")!.hidden = !conversation && !running && !upload.failed
+  showElsewhere($("elsewhere"), s.elsewhere)
+  // Only a new connection logs in again.
+  $("elsewhere").onclick = () => (s.elsewhere?.expired ? action("reconnect", "pair") : action("approvals")).catch(error)
   drawn = true
   $("stop").hidden = !running
   $("stop").disabled = s.stopping

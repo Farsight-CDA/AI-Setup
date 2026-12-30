@@ -14,6 +14,7 @@ const types = [
   "session.renamed", "session.model.selected", "session.status", "session.idle", "session.step.streamed", "session.deleted",
   "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
   "experimental.job.updated", "form.created", "form.replied", "form.cancelled",
+  "permission.asked", "permission.replied",
 ] as const
 
 type Update = Awaited<ReturnType<typeof readUpdate>>

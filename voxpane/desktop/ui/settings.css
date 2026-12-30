@@ -74,14 +74,11 @@ body.settings {
 #connection input:focus { outline:0; border-color:var(--accent) }
 #settings #removeProfile { margin-top:12px; color:#ff9f9f }
 #settings #removeProfile.confirm { background:#4a2a30; color:#ffc4c4 }
-#linkForm { display:grid; gap:26px; margin:26px 0 0; padding:0; list-style:none; counter-reset:step }
-#linkForm li { position:relative; display:grid; gap:10px; grid-template-columns:minmax(0,1fr); padding-left:45px; counter-increment:step }
-#linkForm li::before {
-  content:counter(step); position:absolute; left:0; top:0; width:30px; height:30px; display:grid; place-items:center; border-radius:50%;
-  background:#24474e; color:var(--accent); font-weight:700;
-}
-#linkForm li:first-child::after { content:""; position:absolute; left:14px; top:38px; bottom:-18px; width:2px; background:#2d3645 }
-#linkForm :is(b, label) { display:block; margin:0; line-height:30px; font-size:15px; font-weight:600; color:var(--ink) }
+#linkForm { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); margin:26px 0 0 }
+#linkForm label { display:block; margin:0; line-height:30px; font-size:15px; font-weight:600; color:var(--ink) }
+#linkHint { display:grid; gap:10px; margin-top:22px; padding-top:20px; border-top:1px solid var(--line) }
+#connection #linkHint p { margin:0; font-size:13px; color:var(--secondary) }
+#settings #submitLink { display:flex; align-items:center; justify-content:center; gap:9px }
 .linkField { position:relative }
 #settings #link { padding-right:52px }
 #settings #link[aria-invalid] { border-color:#ff9f7a }

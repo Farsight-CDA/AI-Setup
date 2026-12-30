@@ -8,6 +8,7 @@ import android.nfc.TagLostException
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
@@ -30,8 +31,11 @@ import com.yubico.yubikit.core.fido.CtapException
 import com.yubico.yubikit.fido.client.AuthInvalidClientError
 import com.yubico.yubikit.fido.client.ClientError
 import com.yubico.yubikit.fido.client.Ctap2Client
+import com.yubico.yubikit.fido.client.MultipleAssertionsAvailable
+import com.yubico.yubikit.fido.client.PinRequiredClientError
 import com.yubico.yubikit.fido.client.WebAuthnClient
 import com.yubico.yubikit.fido.client.clientdata.ClientDataProvider
+import com.yubico.yubikit.fido.webauthn.AuthenticatorAssertionResponse
 import com.yubico.yubikit.fido.webauthn.PublicKeyCredentialCreationOptions
 import com.yubico.yubikit.fido.webauthn.PublicKeyCredentialRequestOptions
 import com.yubico.yubikit.fido.webauthn.SerializationType
@@ -59,7 +63,7 @@ private fun options(obj: JSONObject): Map<String, Any> =
 // Keep the same WebAuthn origin, credential and PRF inputs across both transports.
 internal class SecurityKey(
     private val client: Ctap2Client,
-    private val pin: CharArray,
+    private val pin: CharArray?,
     private val command: CommandState,
     private val progress: (String) -> Unit
 ) {
@@ -77,6 +81,31 @@ internal class SecurityKey(
                 RP, pin, command)
         }
         return JSONObject(result.toMap(SerializationType.JSON)).toString()
+    }
+
+    /** What Gatepane checks. Without a PIN, touching the key is enough. */
+    fun sign(wanted: JSONObject): JSONObject {
+        progress("Verifying")
+        val data = JSONObject().put("type", "webauthn.get").put("challenge", wanted.getString("challenge"))
+            .put("origin", wanted.getString("origin")).put("crossOrigin", false).toString().toByteArray()
+        val keys = wanted.getJSONArray("keys")
+        val known = JSONArray((0 until keys.length()).map { JSONObject().put("type", "public-key").put("id", keys.getString(it)) })
+        val rp = wanted.getString("rp_id")
+        val request = JSONObject().put("challenge", wanted.getString("challenge")).put("rpId", rp)
+            .put("userVerification", if (pin == null) "discouraged" else "required")
+        if (known.length() > 0) request.put("allowCredentials", known)
+        val result = try {
+            client.getAssertion(ClientDataProvider.fromClientDataJson(data),
+                PublicKeyCredentialRequestOptions.fromMap(options(request)), rp, pin, command)
+        } catch (e: MultipleAssertionsAvailable) {
+            // The same key can also belong to the management, which doesn't use this app.
+            e.select(e.users.indexOfFirst { String(it.id) != "management" }.coerceAtLeast(0))
+        }
+        val response = result.response as AuthenticatorAssertionResponse
+        fun encoded(bytes: ByteArray) =
+            Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        return JSONObject().put("id", encoded(result.rawId)).put("client_data", encoded(data))
+            .put("auth_data", encoded(response.authenticatorData)).put("signature", encoded(response.signature))
     }
 }
 
@@ -102,8 +131,8 @@ private class KeyDialog(host: MainActivity, title: String, hint: String) : Dialo
     }
 }
 
-private suspend fun readPin(host: MainActivity, register: Boolean): CharArray {
-    val dialog = KeyDialog(host, if (register) "Set up YubiKey" else "Unlock with YubiKey",
+private suspend fun readPin(host: MainActivity, title: String): CharArray {
+    val dialog = KeyDialog(host, title,
         "Enter your security key’s FIDO2 PIN.")
     dialog.findViewById<View>(R.id.key_progress).visibility = View.GONE
     val field = dialog.findViewById<EditText>(R.id.key_pin).apply {
@@ -207,14 +236,15 @@ internal class KeyReader(
     }
 }
 
+/** Without a [title], the user doesn't have to enter the PIN. */
 internal suspend fun <T> withSecurityKey(
-    host: MainActivity, register: Boolean, action: suspend (SecurityKey) -> T
+    host: MainActivity, title: String?, action: suspend (SecurityKey) -> T
 ): T = coroutineScope {
     val operation = coroutineContext.job
     val command = CommandState()
     val manager = YubiKitManager(host)
     val reader = KeyReader(host, manager)
-    var pin = CharArray(0)
+    var pin: CharArray? = null
     fun cancelRequest() {
         command.cancel()
         operation.cancel()
@@ -229,7 +259,7 @@ internal suspend fun <T> withSecurityKey(
     var stage = "Waiting for key"
     host.lifecycle.addObserver(lifecycle)
     try {
-        pin = readPin(host, register)
+        if (title != null) pin = readPin(host, title)
         dialog.show()
         manager.startUsbDiscovery(UsbConfiguration()) { found.complete(it) }
         try {
@@ -265,7 +295,7 @@ internal suspend fun <T> withSecurityKey(
     } catch (e: Exception) {
         val ctap = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<CtapException>().firstOrNull()
         val reason = when {
-            e is StorageError -> throw e
+            e is StorageError || e is PinRequiredClientError -> throw e
             e is CancellationException -> "Cancelled."
             e is AuthInvalidClientError -> "Verification failed." +
                 if (e.retries >= 0) " Attempts remaining: ${e.retries}." else ""
@@ -278,7 +308,7 @@ internal suspend fun <T> withSecurityKey(
         throw StorageError("YubiKey · $stage: $reason")
     } finally {
         command.cancel()
-        pin.fill('\u0000')
+        pin?.fill('\u0000')
         host.lifecycle.removeObserver(lifecycle)
         reader.finish()
         manager.stopUsbDiscovery()

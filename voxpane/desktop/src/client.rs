@@ -281,6 +281,9 @@ struct Artifact {
 pub struct Question {
     pub id: String,
     fields: Vec<Value>,
+    // Instead of fields: something to approve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval: Option<Value>,
 }
 
 pub struct VoiceReply {
@@ -302,6 +305,23 @@ pub enum VoiceTarget<'a> {
 }
 
 impl Question {
+    pub fn approval(id: &str, approval: Value) -> Self {
+        Self {
+            id: id.into(),
+            fields: vec![],
+            approval: Some(approval),
+        }
+    }
+    pub fn is_approval(&self) -> bool {
+        self.approval.is_some()
+    }
+    pub fn title(&self) -> Option<&str> {
+        self.approval.as_ref()?["title"].as_str()
+    }
+    // The session that OpenCode asks for. It can belong to a subagent.
+    pub fn permission(&self) -> Option<&str> {
+        self.approval.as_ref()?["sessionId"].as_str()
+    }
     fn field(&self, key: &str) -> Option<&Value> {
         self.fields.iter().find(|f| f["key"] == key)
     }
@@ -840,6 +860,17 @@ impl Client {
         let request = self
             .post(&format!("{}/reply", form(session, question)?))
             .json(&json!({"answer":answer}));
+        settle(request).await
+    }
+
+    /// Answers what OpenCode asks before an action, only for this one time.
+    pub async fn permit(&self, session: &str, id: &str, allow: bool) -> Result<()> {
+        ensure!(response::id(session, "ses_"), "Invalid session ID");
+        ensure!(response::id(id, "per_"), "Invalid request ID");
+        let decision = if allow { "once" } else { "reject" };
+        let request = self
+            .post(&format!("/api/session/{session}/permission/{id}/reply"))
+            .json(&json!({"decision":decision}));
         settle(request).await
     }
 

@@ -42,6 +42,8 @@ const question = S.Struct({
     key: text, title: S.String, text: S.String, multiple: S.Boolean,
     options: S.Array(S.Struct({ value: S.String, text: S.String })),
   })),
+  // Instead of fields: OpenCode wants to know whether it may do this, maybe for a subagent with a session of its own.
+  approval: S.optionalKey(S.Struct({ from: text, title: text, details: S.String, text: S.String, sessionId: text })),
 })
 // Asks again after a failed request, or for an answer that could not be displayed.
 const voiceRetry = S.Struct({ sessionId: text, id: text })

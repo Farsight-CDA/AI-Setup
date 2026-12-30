@@ -300,10 +300,16 @@ body:has(> #question:not([hidden], .collapsed, .bare)) > #answer-preview {
   filter: blur(3px) grayscale(40%);
   opacity: .5;
 }
-body:has(> #question:not([hidden], .collapsed, .bare)) > :is(header, footer):not(:hover, :focus-within) {
+body:has(> #question:not([hidden], .collapsed, .bare)) > :is(header, footer, #elsewhere):not(:hover, :focus-within) {
   opacity: .6;
 }
-#question:is(.collapsed, .bare):not([hidden]) ~ footer {
+#question ~ #elsewhere {
+  flex: none;
+  width: auto;
+  margin: auto 1px 0;
+}
+#question:is(.collapsed, .bare):not([hidden]) ~ :is(#elsewhere, footer),
+#elsewhere:not([hidden]) ~ footer {
   margin-top: 0;
 }
 #status:not(:empty) {

@@ -156,7 +156,7 @@ pub fn outage(s: &State) -> Option<Outage> {
     } else if s.connection.active {
         (format!("Can’t reach {name}"), Some("retry"))
     } else if p.failure.as_ref().is_some_and(|f| f.kind == "denied") {
-        (format!("{name} needs a new link"), Some("pair"))
+        (format!("{name} has to be connected again"), Some("pair"))
     } else {
         (format!("Not connected to {name}"), Some("connections"))
     };

@@ -4,11 +4,12 @@ import { directPdf, documentTitle, isPdf, pageTitle } from "./document"
 import { swipe } from "./swipe"
 import { attachments, type Upload as Attachment } from "./attachments"
 import { questions, type Draft, type Question } from "./question"
+import { showElsewhere } from "./approval"
 import { uploads, type Upload } from "./upload"
 import { countdown, duration, onTryAgain, showProgress, type Progress, type TurnFailure } from "./progress"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
-import { PAIR, bridge, pairingLink, problem, showProblem, showWaiting as showTarget, terminal, buttons, type ModelFailure, type Step } from "./connect"
+import { PAIR, access, bridge, gatepane, problem, showProblem, showWaiting as showTarget, terminal, buttons, type ModelFailure, type Step } from "./connect"
 import { icon } from "./statusIcon"
 import { zoomable } from "./zoom"
 import type { Model, Page } from "./ipc"
@@ -83,7 +84,39 @@ const pages: Page[] = []
 const answerMic = document.createElement("button")
 answerMic.setAttribute("aria-label", "Answer by voice")
 answerMic.append(...Array.from(talk.children, icon => icon.cloneNode(true)))
+// What waits in Gatepane, also for conversations that aren't open here
+let approvals: { items: { session: string | null; question: Question }[]; expired: boolean } = { items: [], expired: false }
+const approvalFor = (id: string) => approvals.items.find(item => item.session === id)?.question
+const asking = (id: string) => sessions.get(id)?.question ?? approvalFor(id)?.id
+// The question from OpenCode in the open conversation
+let question: Question | null | undefined
+function renderQuestion() {
+  asked.render(question ?? approvalFor(current), pages.length > 0)
+}
+function countElsewhere() {
+  const count = approvals.items.filter(({ session }) => !session || !sessions.has(session)).length
+  const { expired } = approvals
+  showElsewhere(el("elsewhere"), count || expired ? { count, expired } : null)
+}
+button("elsewhere").onclick = () => {
+  // Only a new connection logs in again.
+  if (approvals.expired) askForLink(profile)
+  else void invoke("approvals").catch(e => status(String(e)))
+}
+window.addEventListener("approvals", e => {
+  const known = new Set(approvals.items.map(item => item.question.id))
+  approvals = (e as CustomEvent<typeof approvals>).detail
+  for (const { session: id, question: { id: item } } of approvals.items) {
+    const session = id && id !== current && sessions.get(id)
+    if (session && !known.has(item)) session.unread = true
+  }
+  showWaiting()
+  renderQuestion()
+  updateBadge()
+  if (menu.open && !editing) renderSessions()
+})
 const asked = questions(el("question"), answerMic, {
+  website: link => invoke("approvals", { link }),
   discard: draft => invoke("discardTake", draft),
   submit: async (id, reply) => {
     if (busy) throw Error("Try again in a moment")
@@ -281,7 +314,7 @@ function workingState(active: boolean, messages: Progress[] = [], failure: TurnF
   workingControls()
 }
 function showWaiting() {
-  const visible = (working || !!failed) && !sessions.get(current)?.question
+  const visible = (working || !!failed) && !asking(current)
   pending = visible && pages.length > 0
   const followup = pending && watching
   waiting.classList.toggle("followup", followup)
@@ -502,6 +535,7 @@ function changeProfile(id: string, open: string[] = []) {
   current = ""
   clearPages()
   showOutage(null)
+  approvals = { items: [], expired: false }
   elsewhere.clear()
   const previous = conversations.get(id)
   sessions = previous?.sessions ?? new Map()
@@ -535,7 +569,7 @@ async function openConversation({ reopen, warning }: NonNullable<typeof pendingO
 const stage = el("stageView")
 // Paired, but not saved yet. The user names these connections after the first success.
 const unsaved = new Map<string, Storage>()
-type Pair = { link: string; host: string; id: string }
+type Pair = { link: string; host: string; id: string; login?: boolean }
 // The plugin version that the user connected to anyway, see version.rs.
 const accepted = (id: string) => localStorage.getItem(`accepted:${id}`) ?? ""
 
@@ -584,7 +618,7 @@ async function connect(id = "", pair?: Pair) {
       button("startupSettings").disabled = false
     }
     const info = await invoke<Connection | FailedConnection | null>(pair ? "pair" : "connect", pair
-      ? { link: pair.link, id: pair.id, name: known?.name ?? pair.host, mode: known?.mode ?? "session" }
+      ? { link: pair.link, id: pair.id, name: known?.name ?? (pair.login ? "" : pair.host), mode: known?.mode ?? "session" }
       : { id, accepted: accepted(id) })
     if (!info) {
       // The user cancelled the unlock or the request.
@@ -596,6 +630,7 @@ async function connect(id = "", pair?: Pair) {
       return
     }
     showProfiles(info)
+    if (pair?.login) localStorage.setItem("gatepane", pair.host)
     const mode = profiles.find(p => p.id === info.id)?.mode
     if (pair && mode === "session" && known?.mode !== "session") unsaved.set(info.id, (known?.mode as Storage) ?? "device")
     if ("failure" in info) {
@@ -651,6 +686,10 @@ function askForLink(id = "", error = "") {
   screen("pairing")
 }
 function linkSources(id?: string): Step[] {
+  const open = (text: string, target: string) => {
+    const found = access(text)
+    return "error" in found ? askForLink(target, found.error) : connect("", { ...found, id: target })
+  }
   const read = async (op: "scan" | "clipboardText") => {
     if (busy) return
     const target = id ?? renewing
@@ -658,16 +697,18 @@ function linkSources(id?: string): Step[] {
       const { text } = await invoke<{ text?: string }>(op)
       // The user closed the scanner.
       if (text === undefined) return
-      const parsed = pairingLink(text)
-      if ("error" in parsed) return askForLink(target, parsed.error)
-      await connect("", { ...parsed, id: target })
+      await open(text, target)
     } catch (e) { askForLink(target, String(e)) }
   }
   return [
-    { label: "Scan QR code", icon: "scan", run: () => read("scan") },
+    { label: "Log in with YubiKey", icon: "yubikey", run: () => {
+      if (!busy) return open(el("pairing").hidden ? gatepane() : input("gatepane").value, id ?? renewing)
+    } },
+    { label: "Scan QR code", icon: "scan", secondary: true, run: () => read("scan") },
     { label: "Paste link", icon: "paste", secondary: true, run: () => read("clipboardText") },
   ]
 }
+input("gatepane").value = gatepane()
 el("linkSources").append(...buttons(linkSources()).children)
 button("addProfile").onclick = () => askForLink()
 button("cancelPair").onclick = () => {
@@ -808,6 +849,7 @@ async function enableMic() {
 type Summary = ({ id: string } & Snapshot) | { id: string; state: string; error: string; deleted?: boolean }
 
 function updateBadge() {
+  countElsewhere()
   const unread = [...sessions.values()].some(s => s.unread)
   button("switcher").classList.toggle("unread", unread)
   button("switcher").classList.toggle("unsent", unsent())
@@ -925,9 +967,9 @@ function renderSessions() {
       delete summary.dataset.provider
       summary.textContent = text
     }
-    if (session.question) {
+    if (asking(id)) {
       row.classList.add("asking")
-      note("Waiting for your answer")
+      note(session.question && !session.question.startsWith("per_") ? "Waiting for your answer" : "Waiting for your approval")
     }
     const sending = current === id ? upload.current : elsewhere.get(id)
     const kept = !!sending?.error || (current === id && asked.recorded)
@@ -945,10 +987,10 @@ function renderSessions() {
     }
     const close = item.querySelector<HTMLButtonElement>(".close-session")!
     close.setAttribute("aria-label", `Close conversation: ${label}`)
-    let asking = kept
+    let warn = kept
     close.onclick = async () => {
-      if (asking) {
-        asking = false
+      if (warn) {
+        warn = false
         note("Close again to discard the recording")
         return
       }
@@ -1039,6 +1081,7 @@ function clearPages() {
   epoch++
   clearTimeout(timer)
   blocked = undefined
+  question = null
   asked.render(null)
   upload.clear()
   stale = pendingSend = false
@@ -1258,7 +1301,8 @@ async function resume(id: string) {
     if (pages.length) await show(pages.length - 1)
     status(ready ? "" : "Tap to enable the microphone")
     workingState(history.busy, history.progress, null, since(history))
-    asked.render(history.question, pages.length > 0)
+    question = history.question
+    renderQuestion()
     return true
   } catch (e) {
     status(`Could not open conversation: ${e}`)
@@ -1273,8 +1317,8 @@ async function resume(id: string) {
 // Without any content of its own, a conversation has served its purpose once it opened another.
 async function reopen(ids: string[]) {
   const source = current
-  const { busy, question } = sessions.get(source)!
-  const spent = !busy && !question && !ids.includes(source) && pages.every(p => p.blank)
+  const { busy } = sessions.get(source)!
+  const spent = !busy && !asking(source) && !ids.includes(source) && pages.every(p => p.blank)
   lock(true)
   try {
     for (const id of ids) remember(id)
@@ -1413,7 +1457,8 @@ async function apply(update: Update, delayed: boolean, staleModel = delayed) {
     if (index < pages.length - 1) void show(pages.length - 1)
   }
   workingState(active, update.progress, failure, update.since)
-  asked.render(update.question, pages.length > 0)
+  question = update.question
+  renderQuestion()
   status(blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
   if (staleModel) stale = true
   // OpenCode may not have started yet.
@@ -1441,7 +1486,7 @@ function showOutage(down: Failure | null) {
   const name = profiles.find(p => p.id === profile)?.name ?? "OpenCode"
   const until = performance.now() + down.delay
   const show = () => {
-    const text = !down.retry ? `${name} needs a new link` : down.delay ? `Can’t reach ${name} · ${countdown(until)}` : `Reconnecting to ${name}…`
+    const text = !down.retry ? `${name} has to be connected again` : down.delay ? `Can’t reach ${name} · ${countdown(until)}` : `Reconnecting to ${name}…`
     if (el("linkNote").textContent !== text) el("linkNote").textContent = text
   }
   show()

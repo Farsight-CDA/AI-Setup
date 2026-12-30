@@ -77,21 +77,19 @@
       <input id="profileName" aria-label="Name" maxlength="80" spellcheck="false" />
       <button id="removeProfile" class="quiet">Remove</button>
     </div>
-    <ol id="linkForm" hidden>
-      <li>
-        <b>Run in your devbox</b>
+    <div id="linkForm" hidden>
+      <label for="link">Gatepane address or pairing link</label>
+      <div class="linkField">
+        <input id="link" autocomplete="off" spellcheck="false" placeholder="https://…" aria-describedby="linkError linkHint" />
+        <button id="paste" class="quiet" title="Paste" aria-label="Paste"></button>
+      </div>
+      <p id="linkError" role="alert"></p>
+      <button id="submitLink" class="primary" disabled></button>
+      <div id="linkHint">
+        <p>Without Gatepane, run this in your devbox and paste the link:</p>
         <div id="pairCommand"></div>
-      </li>
-      <li>
-        <label for="link">Pairing link</label>
-        <div class="linkField">
-          <input id="link" autocomplete="off" spellcheck="false" placeholder="https://…" aria-describedby="linkError" />
-          <button id="paste" class="quiet" title="Paste" aria-label="Paste"></button>
-        </div>
-        <p id="linkError" role="alert"></p>
-        <button id="submitLink" class="primary" disabled>Next</button>
-      </li>
-    </ol>
+      </div>
+    </div>
     <div id="pairStage" class="connectView" hidden></div>
     <div id="protection" class="connectView" hidden>
       <div class="message"><h1>Connected</h1></div>
@@ -165,6 +163,7 @@
 </div>
 <div id="center" class="trouble" role="status" hidden><b></b><span></span><button></button></div>
 <section id="question" hidden></section>
+<button id="elsewhere" class="question-chip" hidden></button>
 <footer hidden>
   <nav hidden>
     <button id="prev" title="Previous answer">‹</button><span id="position"></span

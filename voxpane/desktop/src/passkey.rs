@@ -1,4 +1,4 @@
-use crate::vault::PasskeyProvider;
+use crate::{approvals::Sign, vault::PasskeyProvider};
 use anyhow::{ensure, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use windows_sys::{core::w, Win32::Networking::WindowsWebServices::*};
@@ -25,6 +25,79 @@ fn client(kind: &str, data: &mut Vec<u8>) -> Result<WEBAUTHN_CLIENT_DATA> {
         pbClientDataJSON: data.as_mut_ptr(),
         pwszHashAlgId: WEBAUTHN_HASH_ALGORITHM_SHA_256,
     })
+}
+
+impl Windows {
+    /// Asks a security key for a signature that Gatepane checks. Windows shows its own dialog.
+    pub fn sign(&self, wanted: &Sign) -> Result<serde_json::Value> {
+        let mut data = serde_json::to_vec(&serde_json::json!({
+            "type":"webauthn.get", "challenge":wanted.challenge, "origin":wanted.origin, "crossOrigin":false
+        }))?;
+        let client = WEBAUTHN_CLIENT_DATA {
+            dwVersion: 1,
+            cbClientDataJSON: data.len() as _,
+            pbClientDataJSON: data.as_mut_ptr(),
+            pwszHashAlgId: WEBAUTHN_HASH_ALGORITHM_SHA_256,
+        };
+        let rp: Vec<u16> = wanted.rp_id.encode_utf16().chain([0]).collect();
+        let keys = wanted.keys.iter().map(|id| URL_SAFE_NO_PAD.decode(id));
+        let mut keys = keys.collect::<Result<Vec<_>, _>>()?;
+        let mut known: Vec<_> = keys
+            .iter_mut()
+            .map(|id| WEBAUTHN_CREDENTIAL {
+                dwVersion: 1,
+                cbId: id.len() as _,
+                pbId: id.as_mut_ptr(),
+                pwszCredentialType: WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
+            })
+            .collect();
+        let opts = WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS {
+            dwVersion: 4,
+            dwTimeoutMilliseconds: 120_000,
+            CredentialList: WEBAUTHN_CREDENTIALS {
+                cCredentials: known.len() as _,
+                pCredentials: known.as_mut_ptr(),
+            },
+            dwAuthenticatorAttachment: WEBAUTHN_AUTHENTICATOR_ATTACHMENT_CROSS_PLATFORM,
+            dwUserVerificationRequirement: if wanted.pin {
+                WEBAUTHN_USER_VERIFICATION_REQUIREMENT_REQUIRED
+            } else {
+                WEBAUTHN_USER_VERIFICATION_REQUIREMENT_DISCOURAGED
+            },
+            ..Default::default()
+        };
+        let mut out = std::ptr::null_mut();
+        // All input buffers live until the synchronous API returns. The results are copied before they are freed.
+        unsafe {
+            let hr = WebAuthNAuthenticatorGetAssertion(
+                self.0 as _,
+                rp.as_ptr(),
+                &client,
+                &opts,
+                &mut out,
+            );
+            ensure!(
+                hr >= 0 && !out.is_null(),
+                "Security key cancelled or unavailable ({hr:#x})"
+            );
+            let copy = |data: *const u8, size: u32| {
+                if data.is_null() {
+                    String::new()
+                } else {
+                    URL_SAFE_NO_PAD.encode(std::slice::from_raw_parts(data, size as usize))
+                }
+            };
+            let a = &*out;
+            let result = serde_json::json!({
+                "id":copy(a.Credential.pbId, a.Credential.cbId),
+                "client_data":URL_SAFE_NO_PAD.encode(&data),
+                "auth_data":copy(a.pbAuthenticatorData, a.cbAuthenticatorData),
+                "signature":copy(a.pbSignature, a.cbSignature),
+            });
+            WebAuthNFreeAssertion(out);
+            Ok(result)
+        }
+    }
 }
 
 impl PasskeyProvider for Windows {
