@@ -1,0 +1,414 @@
+/// Decides what happens to a request, from the actions of a package and what admins chose for each.
+///
+/// A request belongs to every action that has a route for it. Their order doesn't matter: all of them have
+/// to accept the request, and the strictest choice counts. Without an action, it's denied.
+namespace gatepane.rules
+
+@derive(Copy, Eq, Show)
+pub enum Then {
+    Allow,
+    Approval,
+    Deny,
+}
+
+pub fn Then.name(t: Then) -> str {
+    match t {
+        .Allow => "allow",
+        .Approval => "approval",
+        .Deny => "deny",
+    }
+}
+
+pub fn then_of(name: str) -> Option<Then> {
+    match name {
+        "allow" => .Some(.Allow),
+        "approval" => .Some(.Approval),
+        "deny" => .Some(.Deny),
+        _ => .None,
+    }
+}
+
+/// What a route says about the body.
+@derive(Copy, Eq, Show)
+pub enum BodyKind {
+    /// There can't be one.
+    None,
+    /// It isn't looked at.
+    Any,
+    /// It has to fit `Route.body`.
+    Schema,
+}
+
+/// An address that belongs to an action, such as `POST /v1/invoices?finalize=true`, and what a request to it
+/// may contain.
+pub struct Route {
+    /// `ANY` stands for all methods, and `GET` also for `HEAD`.
+    pub method: str,
+    pub host: str,
+    pub path: str,
+    /// The query parameters with their values that have to be there.
+    pub fixed: std.json.Value,
+    /// A schema for the other query parameters. `true` allows any, `null` none.
+    pub query: std.json.Value,
+    pub body_kind: BodyKind,
+    pub body: std.json.Value,
+    /// Fields of the body with fixed values. Only requests with exactly these belong to the route.
+    pub marks: std.json.Value,
+}
+
+/// One thing the AI can do, and one line in the settings.
+pub struct Action {
+    pub name: str,
+    /// What it does, in words.
+    pub text: str,
+    /// What that means, for whoever decides about it.
+    pub details: str,
+    /// The sentence for the approval page, with placeholders such as `{body.address.name}`.
+    pub summary: str,
+    pub routes: Vec<Route>,
+}
+
+/// Whether it can only look at something.
+pub fn Action.reads(a: Action) -> bool {
+    for route in a.routes { if route.method != "GET" && route.method != "HEAD" { return false } }
+    true
+}
+
+pub struct Asked {
+    pub host: str,
+    pub method: str,
+    /// Path and query as they were sent.
+    pub target: str,
+    pub parsed: gatepane.body.Target,
+    pub content_type: Option<str>,
+    pub encoded: bool,
+    pub has_body: bool,
+}
+
+pub enum Verdict {
+    /// The body has to be read first.
+    NeedBody,
+    Go { action: u64, approval: bool, summary: str },
+    Denied { action: str, message: str },
+    Invalid { action: str, problems: Vec<gatepane.schema.Problem> },
+    Ambiguous { message: str },
+}
+
+priv enum Fit {
+    No,
+    Yes { params: std.json.Value },
+    /// It would match in another upper or lower case spelling.
+    Nearly,
+}
+
+priv fn is_param(part: str) -> bool { part.len() > 2 && part.starts_with("{") && part.ends_with("}") }
+
+priv fn fit_path(pattern: str, parts: Vec<str>) -> Fit {
+    let params = std.json.object()
+    let wanted: Vec<str> = if pattern == "/" { [] } else { pattern[1..pattern.len()].clone().split("/") }
+    let nearly = false
+    for i in 0..wanted.len() {
+        if wanted[i] == "**" && i + 1 == wanted.len() {
+            return if nearly { .Nearly } else { .Yes { params: params.finish() } }
+        }
+        if i >= parts.len() { return .No }
+        if is_param(wanted[i]) {
+            params.push(wanted[i][1..wanted[i].len() - 1].clone(), gatepane.data.text(parts[i]))
+        } else if wanted[i] != parts[i] {
+            if !gatepane.wire.same(wanted[i], parts[i]) { return .No }
+            nearly = true
+        }
+    }
+    if wanted.len() != parts.len() { return .No }
+    if nearly { .Nearly } else { .Yes { params: params.finish() } }
+}
+
+/// Whether the fields at these paths have these values.
+priv fn fit_fields(v: std.json.Value, wanted: std.json.Value) -> Fit {
+    if wanted is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if gatepane.data.misspelled(v, keys[i]) { return .Nearly }
+            let same = if gatepane.data.at_path(v, keys[i]) is .Some(found) { gatepane.schema.equal(found, values[i]) } else { false }
+            if !same { return .No }
+        }
+    }
+    .Yes { params: std.json.Value.Null }
+}
+
+priv fn has(v: std.json.Value, name: str) -> bool { v.get_view(name) is .Some(_) }
+
+/// Whether the route says something about this query parameter by name.
+priv fn names_param(route: Route, name: str) -> bool {
+    if route.query.get_view("properties") is .Some(props) { has(props.to_owned(), name) } else { false }
+}
+
+/// Values of a query or form are texts. Numbers and true/false become what the schema asks for if they're written
+/// in the usual way, so that `minimum` and the like work.
+priv fn typed(fields: std.json.Value, s: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if fields is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let text = gatepane.data.show(values[i])
+            let kind = if gatepane.data.at_path(s, "properties") is .Some(props) {
+                if props.get_view(keys[i]) is .Some(inner) { gatepane.data.field_text(inner, "type") ?? "" } else { "" }
+            } else { "" }
+            let typed = values[i].clone()
+            if kind == "integer" || kind == "number" {
+                if (try std.json.Value.parse(text)) is .Ok(parsed) {
+                    if parsed.is_number() { typed = parsed.clone() }
+                }
+            } else if kind == "boolean" && (text == "true" || text == "false") {
+                typed = std.json.Value.Bool { value: text == "true" }
+            }
+            out.push(keys[i], typed)
+        }
+    }
+    out.finish()
+}
+
+/// Checks the query parameters that the route itself doesn't have.
+priv fn check_query(asked: Asked, route: Route, mut problems: Vec<gatepane.schema.Problem>) {
+    if route.query.is_bool() { return }
+    let rest = std.json.object()
+    if asked.parsed.query is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if has(route.fixed, keys[i]) { continue }
+            if route.query.is_null() {
+                problems.push(gatepane.schema.Problem { field: "?${keys[i]}", message: "This parameter isn't allowed." })
+            } else {
+                rest.push(keys[i], values[i])
+            }
+        }
+    }
+    if route.query.is_null() { return }
+    let found: Vec<gatepane.schema.Problem> = []
+    gatepane.schema.check(typed(rest.finish(), route.query), route.query, "", mut found)
+    for p in found { problems.push(gatepane.schema.Problem { field: "?${p.field}", message: p.message.clone() }) }
+}
+
+/// The body as a value that a schema can describe, for JSON, forms and uploads. `None` for everything else.
+priv fn read_body(asked: Asked, data: [u8], schema: std.json.Value) -> Option<std.json.Value> fails { gatepane.data.Invalid } {
+    let kind = asked.content_type ?? ""
+    if gatepane.body.is_json(kind) { return .Some(gatepane.data.parse_json(data)?) }
+    match gatepane.body.media_type(kind) {
+        "multipart/form-data" => .Some(typed(gatepane.body.upload_value(gatepane.body.parse_upload(kind, data)?), schema)),
+        "application/x-www-form-urlencoded" => {
+            // Some services read JSON whatever the Content-Type says, and would see other fields than we do.
+            if gatepane.body.looks_like_json(data) { fail gatepane.data.Invalid { message: "The body looks like JSON, but its Content-Type says it's a form." } }
+            let text = std.text.from_utf8_slice(data) catch { _ => fail gatepane.data.Invalid { message: "The body isn't valid UTF-8." } }
+            .Some(typed(gatepane.body.parse_form(text)?, schema))
+        },
+        _ => .None,
+    }
+}
+
+priv fn wrong_type() -> gatepane.schema.Problem {
+    gatepane.schema.Problem { field: "Content-Type", message: "Has to be application/json, application/x-www-form-urlencoded or multipart/form-data." }
+}
+
+/// Decides about a request, with one of `chosen` per action. Without `data`, it may answer `NeedBody`.
+pub fn decide(actions: Vec<Action>, chosen: Vec<Then>, service: str, asked: Asked, data: Option<std.bytes.Bytes>) -> Verdict {
+    try {
+        judge(actions, chosen, service, asked, data)?
+    } catch {
+        gatepane.data.Invalid { message } => .Ambiguous { message },
+    }
+}
+
+/// An action with the route that leads to it.
+priv struct Match {
+    action: u64,
+    route: u64,
+    params: std.json.Value,
+}
+
+priv const SPELLING: str = "The path or a name differs from a rule only in upper and lower case."
+
+priv fn fits_method(route: Route, method: str) -> bool { route.method == "ANY" || route.method == method || (route.method == "GET" && method == "HEAD") }
+
+/// All routes with the request's method, host and path, whatever its query is.
+priv fn find_routes(actions: Vec<Action>, asked: Asked) -> Vec<Match> fails { gatepane.data.Invalid } {
+    let found: Vec<Match> = []
+    for i in 0..actions.len() {
+        for k in 0..actions[i].routes.len() {
+            let route = actions[i].routes[k]
+            if route.host != asked.host || !fits_method(route, asked.method) { continue }
+            match fit_path(route.path, asked.parsed.parts) {
+                .No => (),
+                .Nearly => fail gatepane.data.Invalid { message: SPELLING.clone() },
+                .Yes { params } => found.push(Match { action: i, route: k, params }),
+            }
+        }
+    }
+    found
+}
+
+/// Leaves the routes that the query belongs to. A parameter that some route here fixes, such as
+/// `finalize=true`, tells actions apart. So it never counts as an unknown parameter of the others, and no
+/// other value of it is possible: it's unclear what the service would make of it.
+priv fn sort_by_query(actions: Vec<Action>, asked: Asked, found: Vec<Match>, mut problems: Vec<gatepane.schema.Problem>) -> Vec<Match> fails { gatepane.data.Invalid } {
+    let out: Vec<Match> = []
+    for m in found {
+        let route = actions[m.action].routes[m.route]
+        let ok = match fit_fields(asked.parsed.query, route.fixed) {
+            .Yes => true,
+            .No => false,
+            .Nearly => fail gatepane.data.Invalid { message: SPELLING.clone() },
+        }
+        for name in gatepane.data.names_of(asked.parsed.query) {
+            let fixed = false
+            for other in found { if has(actions[other.action].routes[other.route].fixed, name) { fixed = true } }
+            if fixed && !has(route.fixed, name) && !names_param(route, name) && !route.query.is_bool() { ok = false }
+        }
+        if ok { out.push(m.clone()) }
+    }
+    if asked.parsed.query is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let known = false
+            let words: Vec<str> = []
+            for m in found {
+                if names_param(actions[m.action].routes[m.route], keys[i]) { known = true }
+                if actions[m.action].routes[m.route].fixed.get_view(keys[i]) is .Some(wanted) {
+                    if gatepane.schema.equal(wanted.to_owned(), values[i]) { known = true }
+                    words.push(gatepane.data.show(wanted.to_owned()))
+                }
+            }
+            if !known && !words.is_empty() { problems.push(gatepane.schema.Problem { field: "?${keys[i]}", message: "Has to be ${std.text.join(words, " or ")}, or left out." }) }
+        }
+    }
+    out
+}
+
+priv fn judge(actions: Vec<Action>, chosen: Vec<Then>, service: str, asked: Asked, data: Option<std.bytes.Bytes>) -> Verdict fails { gatepane.data.Invalid } {
+    let unclear: Vec<gatepane.schema.Problem> = []
+    let matches = sort_by_query(actions, asked, find_routes(actions, asked)?, mut unclear)?
+    if !unclear.is_empty() { return .Invalid { action: "", problems: unclear } }
+
+    let mine: Vec<Match> = []
+    for m in matches {
+        let action = actions[m.action]
+        let route = action.routes[m.route]
+        if gatepane.data.names_of(route.marks).is_empty() {
+            mine.push(m.clone())
+            continue
+        }
+        let body: std.json.Value = std.json.Value.Null
+        if asked.has_body {
+            let .Some(bytes) = data else { return .NeedBody }
+            check_readable(asked)?
+            let .Some(value) = read_body(asked, bytes.view_of(), route.body)? else { return .Invalid { action: action.name.clone(), problems: [wrong_type()] } }
+            body = value.clone()
+        }
+        match fit_fields(body, route.marks) {
+            .No => (),
+            .Nearly => return .Ambiguous { message: SPELLING.clone() },
+            .Yes => mine.push(m.clone()),
+        }
+    }
+    if mine.is_empty() {
+        return .Denied { action: "", message: "${asked.method} ${shown_path(asked.parsed.parts)} isn't allowed in $service. Tell the user if you need it." }
+    }
+
+    let strictest = mine[0].clone()
+    for m in mine {
+        let action = actions[m.action]
+        if chosen[m.action] is .Deny { return .Denied { action: action.name.clone(), message: "\"${action.text}\" isn't allowed in $service. Tell the user if you need it." } }
+        if chosen[m.action] is .Approval && !(chosen[strictest.action] is .Approval) { strictest = m.clone() }
+    }
+    let approval = chosen[strictest.action] is .Approval
+    let body: std.json.Value = std.json.Value.Null
+    for m in mine {
+        let problems: Vec<gatepane.schema.Problem> = []
+        let action = actions[m.action]
+        let route = action.routes[m.route]
+        check_query(asked, route, mut problems)
+        // Without a schema, the body is only read for the person who approves it.
+        if asked.has_body && !(route.body_kind is .Any && !approval) && data is .None { return .NeedBody }
+        if check_body(route, asked, approval, data, mut problems)? is .Some(value) { body = value.clone() }
+        if !problems.is_empty() {
+            problems.truncate(std.num.min(problems.len(), gatepane.schema.MAX_PROBLEMS))
+            return .Invalid { action: action.name.clone(), problems }
+        }
+    }
+    let known = std.json.object()
+    known.push("path", strictest.params)
+    known.push("query", asked.parsed.query)
+    known.push("body", body)
+    .Go { action: strictest.action, approval, summary: summarize(actions[strictest.action], known.finish()) }
+}
+
+priv fn shown_path(parts: Vec<str>) -> str { "/${std.text.join(parts, "/")}" }
+
+priv fn check_readable(asked: Asked) fails { gatepane.data.Invalid } {
+    if asked.encoded { fail gatepane.data.Invalid { message: "The body is compressed, so it can't be checked." } }
+}
+
+/// Checks the body, and gives its value if somebody can use it in the summary.
+priv fn check_body(route: Route, asked: Asked, approval: bool, data: Option<std.bytes.Bytes>, mut problems: Vec<gatepane.schema.Problem>) -> Option<std.json.Value>
+    fails { gatepane.data.Invalid }
+{
+    let described = route.body_kind is .Schema
+    if !asked.has_body {
+        if described { problems.push(gatepane.schema.Problem { field: "body", message: "The body is missing." }) }
+        return .None
+    }
+    if route.body_kind is .None || (!described && (asked.method == "GET" || asked.method == "HEAD")) {
+        problems.push(gatepane.schema.Problem { field: "body", message: "This request can't have a body." })
+        return .None
+    }
+    let .Some(bytes) = data else { return .None }
+    if !described && !approval { return .None }
+    check_readable(asked)?
+    let value = read_body(asked, bytes.view_of(), route.body)?
+    if described {
+        if value is .Some(found) { gatepane.schema.check(found, route.body, "", mut problems) } else { problems.push(wrong_type()) }
+    }
+    value
+}
+
+/// A text for a summary, in quotes.
+pub fn quoted(text: str) -> str { shown(gatepane.data.text(text)) }
+
+/// A value for the summary. Texts are quoted, since the AI wrote them, and shortened.
+priv fn shown(v: std.json.Value) -> str {
+    let full = gatepane.data.show(v)
+    let out = ""
+    let count: u64 = 0
+    for c in full.chars() {
+        if count == 80 {
+            out.push("…")
+            break
+        }
+        count += 1
+        out.push(if hides(c) || c == 0x201c || c == 0x201d { "\u{fffd}" } else { std.text.from_scalar(c) })
+    }
+    if v.is_str() { "“$out”" } else { out }
+}
+
+/// Characters that are invisible or change the direction of the text.
+priv fn hides(c: u32) -> bool {
+    c < 32 || (c >= 0x7f && c < 0xa0) || c == 0xad || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e)
+        || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff || (c >= 0xe0000 && c <= 0xe0fff)
+}
+
+/// Fills the placeholders. `{a|b}` is the first of both that's there.
+priv fn summarize(action: Action, known: std.json.Value) -> str {
+    let template = if action.summary.is_empty() { action.text.clone() } else { action.summary.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < template.len() {
+        let open = template.find_from("{", at) ?? template.len()
+        out.push(template[at..open])
+        if open == template.len() { break }
+        let close = template.find_from("}", open) ?? template.len()
+        if close == template.len() { break }
+        let value = "(missing)"
+        for path in template[open + 1..close].clone().split("|") {
+            if value != "(missing)" { continue }
+            if gatepane.data.at_path(known, path) is .Some(v) { value = shown(v) }
+        }
+        out.push(value)
+        at = close + 1
+    }
+    out
+}

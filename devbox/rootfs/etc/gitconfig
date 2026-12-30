@@ -1,0 +1,9 @@
+# git over HTTPS to GitHub uses gh's token: GH_TOKEN for the AI, otherwise the user's own `gh auth login`, if any.
+[credential "https://github.com"]
+	helper =
+	helper = !gh auth git-credential
+[user]
+	useConfigOnly = true
+# A company's own rules, such as which commits are signed. Optional.
+[include]
+	path = /etc/devbox/git/company.gitconfig

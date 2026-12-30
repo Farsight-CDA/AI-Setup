@@ -1,0 +1,7 @@
+# The document that this one follows, such as a quotation.
+type: object
+additionalProperties: false
+properties:
+  precedingSalesVoucherId:
+    type: string
+    maxLength: 36

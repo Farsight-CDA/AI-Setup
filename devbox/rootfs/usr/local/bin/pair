@@ -1,0 +1,6 @@
+#!/bin/sh
+# Pairs the OpenCode app with this devbox's public address. The TUI's /pair only knows 127.0.0.1.
+set -eu
+
+url=$(tr '\0' '\n' < /proc/1/environ | sed -n 's/^DEVBOX_URL=//p')
+exec opencode pair --url "$url"

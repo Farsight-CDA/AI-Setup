@@ -1,0 +1,10 @@
+text: Create and change articles
+details: "Your products and services with their prices."
+summary: "Save the article {body.title}"
+routes:
+  - route: POST /v1/articles
+    query: none
+    body: any
+  - route: PUT /v1/articles/{id}
+    query: none
+    body: any

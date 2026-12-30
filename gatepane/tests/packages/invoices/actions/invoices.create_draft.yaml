@@ -1,0 +1,6 @@
+text: Create invoice drafts, at most 50 line items
+summary: "Create an invoice draft for {body.address.name}"
+routes:
+  - route: POST /v1/invoices
+    query: none
+    body: invoices.create_draft.schema.yaml

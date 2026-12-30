@@ -1,0 +1,269 @@
+/// Checks values against the part of JSON Schema that actions use, and says which field is wrong.
+///
+/// A schema means the same here as in every other JSON Schema tool. Since the standard accepts fields that
+/// aren't named, every object has to say with `additionalProperties` whether it wants that.
+namespace gatepane.schema
+
+pub const MAX_PROBLEMS: u64 = 5
+
+pub struct Problem {
+    pub field: str,
+    pub message: str,
+}
+
+priv const KEYWORDS: [str; 20] = [
+    "type", "properties", "required", "additionalProperties", "items", "enum", "const", "minimum", "maximum",
+    "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "pattern", "minItems", "maxItems",
+    "anyOf", "title", "description", "examples",
+]
+
+priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
+
+/// Refuses schemas with anything this check doesn't know, so that no part of a rule is ignored.
+pub fn verify(s: std.json.Value, place: str) fails { gatepane.data.Invalid } {
+    if s is .Bool { value } {
+        if value { return }
+        fail bad("$place can't be false. Leave the field out instead.")
+    }
+    if !s.is_object() { fail bad("$place has to be a schema.") }
+    for name in gatepane.data.names_of(s) {
+        let known = false
+        for word in KEYWORDS { if word == name { known = true } }
+        if !known { fail bad("$place uses $name, which isn't supported.") }
+    }
+    let kinds = types_of(s)
+    for kind in kinds {
+        let ok = kind == "object" || kind == "array" || kind == "string" || kind == "number" || kind == "integer" || kind == "boolean" || kind == "null"
+        if !ok { fail bad("$place has the unknown type $kind.") }
+    }
+    let described = !kinds.is_empty() || s.get_view("enum") is .Some(_) || s.get_view("const") is .Some(_) || s.get_view("anyOf") is .Some(_)
+    if !described { fail bad("$place needs a type.") }
+    if kinds.contains("array") && s.get_view("items") is .None { fail bad("$place needs items.") }
+    if (kinds.contains("object") || s.get_view("properties") is .Some(_)) && s.get_view("additionalProperties") is .None {
+        fail bad("$place needs additionalProperties: false, or true if other fields are fine.")
+    }
+    for name in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "minItems", "maxItems"] {
+        if s.get_view(name) is .Some(limit) {
+            if !limit.is_number() { fail bad("$place.$name has to be a number.") }
+        }
+    }
+    for name in ["enum", "anyOf", "required"] {
+        if s.get_view(name) is .Some(found) {
+            if !found.is_array() || found.len() == 0 { fail bad("$place.$name has to be a list.") }
+        }
+    }
+    if s.get_view("required") is .Some(.List { items }) {
+        for item in items.view_of() {
+            let name = gatepane.data.show(item)
+            let listed = if s.get_view("properties") is .Some(props) { props.get_view(name) is .Some(_) } else { false }
+            if !listed { fail bad("$place requires $name, but doesn't describe it.") }
+        }
+    }
+    if s.get_view("pattern") is .Some(found) {
+        let text = found.as_str() ?? ""
+        if (try regex.Matcher.compile(text, regex.CompileOptions {})) is .Err(_) { fail bad("$place.pattern isn't a valid expression.") }
+    }
+    if s.get_view("properties") is .Some(found) {
+        if !found.is_object() { fail bad("$place.properties has to be a map.") }
+        if found is .Object { keys, values } {
+            for i in 0..keys.len() { verify(values[i], "$place.${keys[i]}")? }
+        }
+    }
+    if s.get_view("items") is .Some(found) { verify(found, "$place.items")? }
+    if s.get_view("additionalProperties") is .Some(found) {
+        if !found.is_bool() { verify(found, "$place.additionalProperties")? }
+    }
+    if s.get_view("anyOf") is .Some(.List { items }) {
+        for i in 0..items.len() { verify(items[i], "$place.anyOf[$i]")? }
+    }
+}
+
+priv fn types_of(s: std.json.Value) -> Vec<str> {
+    let kinds: Vec<str> = []
+    if s.get_view("type") is .Some(found) {
+        if found is .List { items } {
+            for item in items.view_of() { kinds.push(gatepane.data.show(item)) }
+        } else {
+            kinds.push(gatepane.data.show(found))
+        }
+    }
+    kinds
+}
+
+priv fn is_whole(text: str) -> bool {
+    for b in std.bytes.of_str(text) {
+        if !((b >= '0' && b <= '9') || b == '-') { return false }
+    }
+    true
+}
+
+priv fn has_type(v: std.json.Value, kind: str) -> bool {
+    match v {
+        .Null => kind == "null",
+        .Bool => kind == "boolean",
+        .Number { value } => kind == "number" || (kind == "integer" && is_whole(value.text)),
+        .Str => kind == "string",
+        .List => kind == "array",
+        .Object => kind == "object",
+    }
+}
+
+priv fn number_of(v: std.json.Value) -> f64 {
+    if v is .Number { value } { std.num.parse_f64(value.text) ?? 0.0 } else { 0.0 }
+}
+
+/// Whether two values mean the same.
+pub fn equal(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.is_number() && b.is_number() { return a.encode() == b.encode() || number_of(a) == number_of(b) }
+    a.encode() == b.encode()
+}
+
+priv fn join(place: str, name: str) -> str { if place.is_empty() { name.clone() } else { "$place.$name" } }
+
+priv fn add(mut problems: Vec<Problem>, place: str, message: str) {
+    if problems.len() < MAX_PROBLEMS {
+        problems.push(Problem { field: if place.is_empty() { "body" } else { place.clone() }, message: message.clone() })
+    }
+}
+
+priv fn type_text(kinds: Vec<str>) -> str {
+    let words: Vec<str> = []
+    for kind in kinds {
+        words.push(match kind {
+            "object" => "an object",
+            "array" => "a list",
+            "string" => "text",
+            "number" => "a number",
+            "integer" => "a whole number",
+            "boolean" => "true or false",
+            _ => "null",
+        })
+    }
+    std.text.join(words, " or ")
+}
+
+priv fn limit_of(s: std.json.Value, name: str) -> Option<f64> {
+    if s.get_view(name) is .Some(found) { .Some(number_of(found)) } else { .None }
+}
+
+priv fn limit_text(s: std.json.Value, name: str) -> str {
+    if s.get_view(name) is .Some(found) { gatepane.data.show(found) } else { "" }
+}
+
+/// Adds everything that's wrong with `v` to `problems`, at most `MAX_PROBLEMS`.
+pub fn check(v: std.json.Value, s: std.json.Value, place: str, mut problems: Vec<Problem>) {
+    if s.is_bool() || problems.len() >= MAX_PROBLEMS { return }
+    let kinds = types_of(s)
+    if !kinds.is_empty() {
+        let fits = false
+        for kind in kinds { if has_type(v, kind) { fits = true } }
+        if !fits {
+            add(mut problems, place, "Has to be ${type_text(kinds)}.")
+            return
+        }
+    }
+    if s.get_view("const") is .Some(wanted) {
+        if !equal(v, wanted) { add(mut problems, place, "Has to be ${gatepane.data.show(wanted)}.") }
+    }
+    if s.get_view("enum") is .Some(.List { items }) {
+        let fits = false
+        let words: Vec<str> = []
+        for item in items.view_of() {
+            if equal(v, item) { fits = true }
+            words.push(gatepane.data.show(item))
+        }
+        if !fits { add(mut problems, place, "Has to be one of: ${std.text.join(words, ", ")}.") }
+    }
+    if s.get_view("anyOf") is .Some(.List { items }) {
+        let fits = false
+        for item in items.view_of() {
+            let found: Vec<Problem> = []
+            check(v, item, place, mut found)
+            if found.is_empty() { fits = true }
+        }
+        if !fits { add(mut problems, place, "Doesn't have an allowed structure.") }
+    }
+    match v {
+        .Number => check_number(v, s, place, mut problems),
+        .Str { value } => check_text(value, s, place, mut problems),
+        .List { items } => {
+            let count = items.len().to_f64()
+            if limit_of(s, "maxItems") is .Some(max) {
+                if count > max { add(mut problems, place, "Has ${items.len()} entries, at most ${limit_text(s, "maxItems")} are allowed.") }
+            }
+            if limit_of(s, "minItems") is .Some(min) {
+                if count < min { add(mut problems, place, "Has ${items.len()} entries, at least ${limit_text(s, "minItems")} are needed.") }
+            }
+            if s.get_view("items") is .Some(inner) {
+                for i in 0..items.len() {
+                    if problems.len() >= MAX_PROBLEMS { return }
+                    check(items[i], inner, "$place[$i]", mut problems)
+                }
+            }
+        },
+        .Object { keys, values } => {
+            // An object that only `const`, `enum` or `anyOf` describes was already checked by them.
+            let described = kinds.contains("object") || s.get_view("properties") is .Some(_)
+            for i in 0..keys.len() {
+                if problems.len() >= MAX_PROBLEMS { return }
+                let name = join(place, keys[i])
+                let known = false
+                if s.get_view("properties") is .Some(props) {
+                    if props.get_view(keys[i]) is .Some(inner) {
+                        known = true
+                        check(values[i], inner, name, mut problems)
+                    }
+                }
+                if known || !described { continue }
+                if s.get_view("additionalProperties") is .Some(extra) {
+                    if extra is .Bool { value } {
+                        if !value { add(mut problems, name, "This field isn't allowed.") }
+                    } else {
+                        check(values[i], extra, name, mut problems)
+                    }
+                }
+            }
+            if s.get_view("required") is .Some(.List { items }) {
+                for item in items.view_of() {
+                    let name = gatepane.data.show(item)
+                    if v.get_view(name) is .None { add(mut problems, join(place, name), "This field is missing.") }
+                }
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn check_number(v: std.json.Value, s: std.json.Value, place: str, mut problems: Vec<Problem>) {
+    let n = number_of(v)
+    if limit_of(s, "minimum") is .Some(min) {
+        if !(n >= min) { add(mut problems, place, "Has to be at least ${limit_text(s, "minimum")}.") }
+    }
+    if limit_of(s, "maximum") is .Some(max) {
+        if !(n <= max) { add(mut problems, place, "Has to be at most ${limit_text(s, "maximum")}.") }
+    }
+    if limit_of(s, "exclusiveMinimum") is .Some(min) {
+        if !(n > min) { add(mut problems, place, "Has to be more than ${limit_text(s, "exclusiveMinimum")}.") }
+    }
+    if limit_of(s, "exclusiveMaximum") is .Some(max) {
+        if !(n < max) { add(mut problems, place, "Has to be less than ${limit_text(s, "exclusiveMaximum")}.") }
+    }
+}
+
+priv fn check_text(value: str, s: std.json.Value, place: str, mut problems: Vec<Problem>) {
+    let count: u64 = 0
+    for _c in value.chars() { count += 1 }
+    if limit_of(s, "maxLength") is .Some(max) {
+        if count.to_f64() > max { add(mut problems, place, "Has $count characters, at most ${limit_text(s, "maxLength")} are allowed.") }
+    }
+    if limit_of(s, "minLength") is .Some(min) {
+        if count.to_f64() < min { add(mut problems, place, "Has $count characters, at least ${limit_text(s, "minLength")} are needed.") }
+    }
+    if s.get_view("pattern") is .Some(found) {
+        let fits = match (try regex.Matcher.compile(found.as_str() ?? "", regex.CompileOptions {})) {
+            .Ok(m) => regex.is_match(m, value),
+            .Err(_) => false,
+        }
+        if !fits { add(mut problems, place, "Doesn't have the expected format.") }
+    }
+}

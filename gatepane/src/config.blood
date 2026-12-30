@@ -1,0 +1,172 @@
+/// Reads the configuration, and refuses to start with anything unclear in it.
+namespace gatepane.config
+
+/// Address and CA of a host instead of the public ones, for tests.
+pub struct Upstream {
+    pub host: str,
+    pub address: str,
+    pub ca: str,
+}
+
+/// How the website knows who somebody is.
+pub enum Login {
+    /// The login in front of the website passes on the name and the groups in headers. `admin_group` may approve and
+    /// change everything, `approver_group` may only approve. Without a name, there's no such group.
+    /// Everybody else could write these headers too, so the website needs a network interface of its own.
+    Header { name: str, groups: str, admin_group: str, approver_group: str, logout_url: str },
+    /// Everybody gets in. Only for trying it out.
+    Demo,
+}
+
+pub struct Config {
+    pub public_url: str,
+    pub agent_host: str,
+    /// `address:port`, or `interface:port` for everybody in that network and nobody else.
+    /// The AI's programs arrive here, because for them the services' names lead to Gatepane.
+    pub https_listen: str,
+    pub web_listen: str,
+    /// Where Prometheus gets its numbers, without a login.
+    pub metrics_listen: Option<str>,
+    /// The files of the certificate authority that the AI's programs trust.
+    pub ca_certificate: str,
+    pub ca_key: str,
+    pub data_dir: str,
+    /// The files of the website.
+    pub web_dir: str,
+    pub login: Login,
+    /// How long a request waits for a decision, and how long results are kept, in seconds.
+    pub approval_seconds: u64,
+    pub keep_seconds: u64,
+    /// The hash of the token for programs that list and deny requests.
+    pub api_token: Option<[u8; 32]>,
+    /// The keys of the services. The AI never gets them.
+    pub service_keys: Vec<gatepane.keys.Key>,
+    /// Where the secrets are that the AI gets after an approval.
+    pub ai_secrets: Vec<gatepane.sources.Source>,
+    pub packages: Vec<gatepane.packages.Package>,
+    pub upstreams: Vec<Upstream>,
+}
+
+priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
+
+priv fn seconds_at(v: std.json.Value, name: str, fallback: u64) -> u64 fails { gatepane.data.Invalid } {
+    let .Some(found) = v.get_view(name) else { return fallback }
+    let .Some(n) = found.as_u64() else { fail bad("$name has to be a number of seconds.") }
+    if n == 0 || n > 604_800 { fail bad("$name has to be between 1 second and 7 days.") }
+    n
+}
+
+/// Reads a file with one secret in it.
+priv fn read_secret(path: str) -> str needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail bad("$path can't be read.") }
+    let secret = std.text.trim(text)
+    if secret.is_empty() { fail bad("$path is empty.") }
+    for b in std.bytes.of_str(secret) {
+        if b < 33 || b > 126 { fail bad("$path contains characters that can't be sent.") }
+    }
+    secret
+}
+
+priv fn read_login(v: std.json.Value) -> Login fails { gatepane.data.Invalid } {
+    gatepane.data.only(v, ["header", "groups_header", "admin_group", "approver_group", "logout_url", "demo"], "login")?
+    if v.get_view("demo") is .Some(_) {
+        if gatepane.data.names_of(v).len() > 1 { fail bad("login can't have anything besides demo.") }
+        if !(v.get_view("demo") is .Some(.Bool(true))) { fail bad("login.demo can only be true.") }
+        return .Demo
+    }
+    .Header {
+        name: gatepane.data.need_text(v, "header", "login")?,
+        groups: gatepane.data.text_or(v, "groups_header", "Remote-Groups"),
+        admin_group: gatepane.data.need_text(v, "admin_group", "login")?,
+        approver_group: gatepane.data.text_or(v, "approver_group", ""),
+        logout_url: gatepane.data.text_or(v, "logout_url", ""),
+    }
+}
+
+/// The network interface in `name:port`. An IP address is none.
+pub fn interface_of(place: str) -> Option<str> {
+    if (try std.sys.SocketAddr.parse(place)) is .Ok(_) { return .None }
+    let at = place.find(":") ?? 0
+    let name = place[0..at].clone()
+    for b in std.bytes.of_str(name) {
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return .None }
+    }
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+/// `parts` is the folder with the website and the packages, which come with Gatepane.
+pub fn load(path: str, parts: str) -> Config needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let v = gatepane.data.read_yaml(path)?
+    let base = std.path.parent(path) ?? "."
+    gatepane.data.only(v, ["public_url", "agent_host", "listen", "ca", "data_dir", "login", "approval_seconds", "keep_seconds", "api_token_file", "service_keys", "ai_secrets", "upstreams"], "The configuration")?
+    let listen = gatepane.data.map_at(v, "listen")
+    gatepane.data.only(listen, ["https", "web", "metrics"], "listen")?
+
+    let api_token: Option<[u8; 32]> = if gatepane.data.field_text(v, "api_token_file") is .Some(file) {
+        let token = read_secret(std.path.join(base, file))?
+        if token.len() < 16 { fail bad("$file has to contain at least 16 characters.") }
+        .Some(std.crypto.sha256(std.bytes.of_str(token)))
+    } else {
+        .None
+    }
+
+    let service_keys: Vec<gatepane.keys.Key> = []
+    let wanted = gatepane.data.map_at(v, "service_keys")
+    for name in gatepane.data.names_of(wanted) {
+        let file = gatepane.data.need_text(wanted, name, "service_keys")?
+        service_keys.push(gatepane.keys.Key.new(name, read_secret(std.path.join(base, file))?))
+    }
+
+    let ai_secrets: Vec<gatepane.sources.Source> = []
+    let offered = gatepane.data.map_at(v, "ai_secrets")
+    for name in gatepane.data.names_of(offered) { ai_secrets.push(gatepane.sources.read_config(name, gatepane.data.map_at(offered, name), base)?) }
+
+    let upstreams: Vec<Upstream> = []
+    let replaced = gatepane.data.map_at(v, "upstreams")
+    for host in gatepane.data.names_of(replaced) {
+        let entry = gatepane.data.map_at(replaced, host)
+        gatepane.data.only(entry, ["address", "ca"], "upstreams.$host")?
+        let address = gatepane.data.need_text(entry, "address", "upstreams.$host")?
+        upstreams.push(Upstream { host: host.clone(), address, ca: std.path.join(base, gatepane.data.need_text(entry, "ca", "upstreams.$host")?) })
+    }
+
+    let ca = gatepane.data.map_at(v, "ca")
+    gatepane.data.only(ca, ["certificate", "key"], "ca")?
+
+    let login = read_login(gatepane.data.map_at(v, "login"))?
+    let web_listen = gatepane.data.text_or(listen, "web", "127.0.0.1:8081")
+    let https_listen = gatepane.data.need_text(listen, "https", "listen")?
+    if login is .Header { .. } {
+        let own: Option<str> = interface_of(web_listen)
+        if own == interface_of(https_listen) || (own is .None && !web_listen.starts_with("127.")) {
+            fail bad("listen.web has to name another network interface than listen.https, like web:8081. Otherwise the AI could reach the website.")
+        }
+    }
+
+    let public_url = gatepane.data.need_text(v, "public_url", "The configuration")?
+    if public_url.ends_with("/") { fail bad("public_url can't end with a slash.") }
+    Config {
+        public_url,
+        agent_host: gatepane.data.text_or(v, "agent_host", "gatepane.internal"),
+        https_listen,
+        web_listen,
+        metrics_listen: gatepane.data.field_text(listen, "metrics"),
+        ca_certificate: std.path.join(base, gatepane.data.need_text(ca, "certificate", "ca")?),
+        ca_key: std.path.join(base, gatepane.data.need_text(ca, "key", "ca")?),
+        data_dir: std.path.join(base, gatepane.data.text_or(v, "data_dir", "data")),
+        web_dir: std.path.join(parts, "web"),
+        login,
+        approval_seconds: seconds_at(v, "approval_seconds", 28_800)?,
+        keep_seconds: seconds_at(v, "keep_seconds", 3_600)?,
+        api_token,
+        service_keys,
+        ai_secrets,
+        packages: gatepane.packages.load(std.path.join(parts, "packages"))?,
+        upstreams,
+    }
+}
+
+pub fn Config.key_named(c: Config, name: str) -> Option<gatepane.keys.Key> {
+    for k in c.service_keys { if k.name == name { return .Some(k.clone()) } }
+    .None
+}

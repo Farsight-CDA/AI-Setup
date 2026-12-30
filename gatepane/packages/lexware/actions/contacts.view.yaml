@@ -1,0 +1,7 @@
+text: View customers and suppliers
+details: "Names, addresses, email addresses and phone numbers."
+routes:
+  - route: GET /v1/contacts
+    query: any
+  - route: GET /v1/contacts/{id}
+    query: any

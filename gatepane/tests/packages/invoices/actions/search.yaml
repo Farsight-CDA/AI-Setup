@@ -1,0 +1,7 @@
+text: Search with the tool endpoint
+routes:
+  # All tools share one address, so identified_by names the fields that say which one it is.
+  - route: POST /v1/tools
+    query: none
+    body: search.schema.yaml
+    identified_by: [method, params.name]

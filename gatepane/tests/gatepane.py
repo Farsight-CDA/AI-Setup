@@ -1,0 +1,230 @@
+"""Starts Gatepane for the tests and talks to it like a program would.
+
+Everything here uses Gatepane only from the outside, so the tests also fit another implementation.
+`GATEPANE_BIN` names the program, which gets the path of its configuration and a folder with `packages` and `web`.
+"""
+
+import http.client
+import json
+import os
+import pathlib
+import shutil
+import socket
+import ssl
+import subprocess
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BIN = os.environ.get("GATEPANE_BIN", str(ROOT / "bin" / "gatepane"))
+AGENT_HOST = "gatepane.internal"
+API_TOKEN = "api-token-for-tests-0123"
+
+
+def make_authority(folder: pathlib.Path, *more: str) -> dict[str, str]:
+    """Creates a certificate authority like dev/run.sh, and gives its part of the configuration."""
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc", "-days", "3650", "-subj", "/CN=Gatepane CA",
+                    *(more or ("-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign")), "-keyout", str(folder / "ca.key"), "-out", str(folder / "ca.pem")], check=True, capture_output=True)
+    return {"certificate": "ca.pem", "key": "ca.key"}
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def write_package(folder: pathlib.Path, package: dict):
+    """Writes `service` and `actions` to their files. JSON is also YAML.
+
+    As a shortcut, routes are a map here, and can contain a schema, which gets its own file."""
+    files, count = {}, 0
+    for name, action in package["actions"].items():
+        if not isinstance(action["routes"], dict):
+            files[name] = action
+            continue
+        files[name] = {**action, "routes": []}
+        for route, content in action["routes"].items():
+            content = {"route": route, **content}
+            files[name]["routes"].append(content)
+            for part in ("query", "body"):
+                if isinstance(content.get(part), dict):
+                    count += 1
+                    files[f"schema-{count}.schema"] = content[part]
+                    content[part] = f"schema-{count}.schema.yaml"
+    files |= {f"{name}.schema": schema for name, schema in package.get("schemas", {}).items()}
+    shutil.rmtree(folder, ignore_errors=True)
+    (folder / "actions").mkdir(parents=True)
+    for name, content in files.items():
+        (folder / "actions" / f"{name}.yaml").write_text(json.dumps(content))
+    (folder / "service.yaml").write_text(json.dumps(package["service"]))
+
+
+class Answer:
+    def __init__(self, status: int, headers: list[tuple[str, str]], body: bytes):
+        self.status, self.headers, self.body = status, headers, body
+        # Of the request, if it needs approval.
+        self.id = ""
+
+    def __getitem__(self, name: str) -> str | None:
+        return next((v for n, v in self.headers if n.lower() == name.lower()), None)
+
+    @property
+    def json(self):
+        return json.loads(self.body)
+
+    @property
+    def error(self) -> str | None:
+        """Gatepane's own error, or None if the answer came from the service."""
+        return self["Gatepane"]
+
+    def __repr__(self):
+        return f"{self.status} {self.error or ''} {self.body[:300]!r}"
+
+
+class Gatepane:
+    """One running Gatepane with its own folder and ports."""
+
+    def __init__(self, folder: pathlib.Path, config: dict, packages: dict | None = None,
+                 services: list[dict] | None = None, keys: dict[str, str] | None = None, https_port: int = 0):
+        """`packages` come on top of the ones in the repository and in `tests/packages`, `services` are what admins saved before."""
+        self.folder = folder
+        self.https_port, self.web_port, self.metrics_port = https_port or free_port(), free_port(), free_port()
+        self.url = f"http://localhost:{self.web_port}"
+        (folder / "api_token").write_text(API_TOKEN + "\n")
+        for sub in ("keys", "packages", "data"):
+            (folder / sub).mkdir(exist_ok=True)
+        for name, value in (keys or {}).items():
+            (folder / "keys" / name).write_text(value + "\n")
+        for source in (ROOT / "packages", ROOT / "tests" / "packages"):
+            shutil.copytree(source, folder / "packages", dirs_exist_ok=True)
+        for name, package in (packages or {}).items():
+            write_package(folder / "packages" / name, package)
+        (folder / "web").symlink_to(ROOT / "web")
+        (folder / "data" / "services.json").write_text(json.dumps({"services": services or []}))
+        config = {
+            "public_url": self.url,
+            "ca": make_authority(folder),
+            "listen": {"https": f"127.0.0.1:{self.https_port}", "web": f"lo:{self.web_port}", "metrics": f"lo:{self.metrics_port}"},
+            "api_token_file": "api_token",
+            "login": {"header": "Remote-User", "admin_group": "gate-admins"},
+            "service_keys": {name: f"keys/{name}" for name in keys or {}},
+            **config,
+        }
+        self.config_path = folder / "gatepane.yaml"
+        self.config_path.write_text(json.dumps(config))
+        self.log_path = folder / "log"
+        self.process = None
+        # The requests that needed approval, by their IDs.
+        self.asked: dict[str, dict] = {}
+        self.start()
+
+    def start(self):
+        with open(self.log_path, "ab") as log:
+            self.process = subprocess.Popen([BIN, str(self.config_path), str(self.folder)], stderr=log, stdout=log)
+        for _ in range(100):
+            if self.process.poll() is not None:
+                break
+            try:
+                if self.web("GET", "/health").status == 200:
+                    return
+            except OSError:
+                time.sleep(0.05)
+        raise RuntimeError("Gatepane didn't start:\n" + self.log())
+
+    def stop(self):
+        self.process.kill()
+        self.process.wait()
+
+    def log(self) -> str:
+        return self.log_path.read_text()
+
+    def metrics(self) -> dict[str, int]:
+        """What Prometheus gets, by name and labels."""
+        c = http.client.HTTPConnection("127.0.0.1", self.metrics_port, timeout=30)
+        try:
+            c.request("GET", "/metrics")
+            text = c.getresponse().read().decode()
+        finally:
+            c.close()
+        return {series: int(value) for series, value in (line.rsplit(" ", 1) for line in text.splitlines() if not line.startswith("#"))}
+
+    # The port for the AI's programs
+
+    def tls_context(self) -> ssl.SSLContext:
+        return ssl.create_default_context(cafile=str(self.folder / "ca.pem"))
+
+    def connect(self, host: str = "api.invoices.example") -> ssl.SSLSocket:
+        """Connects like a program for which the service's name leads to Gatepane."""
+        return self.tls_context().wrap_socket(socket.create_connection(("127.0.0.1", self.https_port), timeout=60), server_hostname=host)
+
+    def raw(self, data: bytes, **where) -> Answer:
+        """Sends exact bytes to a service and reads one answer."""
+        with self.connect(**where) as s:
+            s.sendall(data)
+            return read_answer(s)
+
+    def call(self, method: str, target: str, body: bytes | dict | None = None, headers: dict | None = None,
+             host: str = "api.invoices.example") -> Answer:
+        """A normal request to a service, as a program sends it."""
+        again = {"method": method, "target": target, "body": body, "headers": headers, "host": host}
+        headers = dict(headers or {})
+        if isinstance(body, dict):
+            body = json.dumps(body).encode()
+            headers.setdefault("Content-Type", "application/json")
+        c = http.client.HTTPSConnection(host, 443, timeout=60)
+        c.sock = self.connect(host)
+        try:
+            c.request(method, target, body, headers)
+            r = c.getresponse()
+            answer = Answer(r.status, r.getheaders(), r.read())
+            if answer.error == "approval_pending":
+                answer.id = answer.json["id"]
+                self.asked[answer.id] = again
+            return answer
+        finally:
+            c.close()
+
+    def wait(self, id: str) -> Answer:
+        """Waits for the decision about a request."""
+        return self.agent("GET", f"/wait/{id}")
+
+    def result(self, id: str) -> Answer:
+        """Waits for the decision and then does what the AI is told to: it sends the same request again."""
+        self.wait(id)
+        return self.call(**self.asked[id])
+
+    def agent(self, method: str, path: str, body: bytes | None = None) -> Answer:
+        """The AI's own endpoints."""
+        return self.call(method, path, body, host=AGENT_HOST)
+
+    # The website port
+
+    def web(self, method: str, path: str, body: bytes | dict | None = None, headers: dict | None = None) -> Answer:
+        headers = {"Host": f"localhost:{self.web_port}", **(headers or {})}
+        if isinstance(body, dict):
+            body = json.dumps(body).encode()
+            headers.setdefault("Content-Type", "application/json")
+        c = http.client.HTTPConnection("127.0.0.1", self.web_port, timeout=30)
+        try:
+            c.request(method, path, body, headers)
+            r = c.getresponse()
+            return Answer(r.status, r.getheaders(), r.read())
+        finally:
+            c.close()
+
+    def admin(self, method: str, path: str, body: dict | None = None, who: str = "alice") -> Answer:
+        """Somebody in the browser who is in the admins' group."""
+        headers = {"Remote-User": who, "Remote-Groups": "staff,gate-admins"}
+        if method not in ("GET", "HEAD"):
+            headers |= {"Origin": self.url, "Content-Type": "application/json"}
+        return self.web(method, path, body, headers)
+
+    def token(self, method: str, path: str, body: dict | None = None) -> Answer:
+        """A program with an API token, like Voxpane."""
+        return self.web(method, path, body, {"Authorization": f"Bearer {API_TOKEN}"})
+
+
+def read_answer(s: socket.socket) -> Answer:
+    r = http.client.HTTPResponse(s)
+    r.begin()
+    return Answer(r.status, r.getheaders(), r.read())

@@ -1,0 +1,191 @@
+/// Starts Gatepane: `gatepane path/to/gatepane.yaml`. While developing, a second argument is the repository.
+namespace gatepane
+
+/// Where the image has the website and the packages.
+priv const PARTS: str = "/usr/share/gatepane"
+priv const WEB_WORKERS: u64 = 48
+priv const SENDERS: u64 = 8
+priv const METRICS_WORKERS: u64 = 2
+/// Connections from the AI's programs at once.
+priv const MAX_AGENT_WORKERS: u64 = 400
+/// From Linux: <asm-generic/socket.h>, <linux/sockios.h> and <asm-generic/errno-base.h>.
+priv const SO_BINDTOIFINDEX: i32 = 62
+priv const SIOCGIFINDEX: u64 = 0x8933
+priv const ENODEV: i32 = 19
+
+/// Who a port is for.
+@derive(Copy, Eq, Show)
+priv enum Side {
+    Agents,
+    Website,
+    Metrics,
+}
+
+priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
+
+/// The kernel's number for a network interface.
+priv fn interface_index(fd: std.os.Fd, name: str) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    // `struct ifreq`: 16 bytes for the name, then the number.
+    if name.len() > 15 { fail std.os.Errno { code: std.os.EINVAL } }
+    let request = std.os.SockValue { bytes: [0u8; 128] }
+    let bytes = std.bytes.of_str(name)
+    for i in 0..4 {
+        let word: u32 = 0
+        for k in 0..4 { if i * 4 + k < bytes.len() { word = word | (bytes[i * 4 + k].to_u32() << (k * 8).to_u32()) } }
+        std.os.SockValue.put_u32_le(mut request, i * 4, word)
+    }
+    let _ = std.os.Libc.ioctl(fd.borrow().raw_fd(), SIOCGIFINDEX, mut request)?
+    std.os.SockValue.load_u32_le(request, 16).to_i32()
+}
+
+/// Listens only for connections that arrive through the interface `name`. An address alone wouldn't do that: Linux also
+/// accepts connections to it from other networks, if somebody there sets a route.
+priv fn listen_on_interface(name: str, port: u16) -> std.os.Fd needs { std.os.Libc } fails { gatepane.data.Invalid } {
+    let fd = std.os.from_raw(std.os.socket_stream() catch { _ => fail bad("Can't open a socket.") })
+    let problem: Option<i32> = try {
+        std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_REUSEADDR, 1)?
+        std.os.set_option(fd, std.os.SOL_SOCKET, SO_BINDTOIFINDEX, interface_index(fd, name)?)?
+        std.os.bind(fd, std.sys.SocketAddr.parse("0.0.0.0:$port") catch { _ => fail std.os.Errno { code: std.os.EINVAL } })?
+        let _ = std.os.Libc.listen(fd.borrow().raw_fd(), 512)?
+        .None
+    } catch {
+        std.os.Errno { code } => .Some(code),
+    }
+    if problem is .Some(code) {
+        std.os.close_quiet(move fd)
+        fail bad(if code == ENODEV { "There is no network interface $name." } else { "Can't listen on $name:$port (error $code)." })
+    }
+    fd
+}
+
+priv fn listen(place: str) -> std.os.Fd needs { std.sys.Net, std.os.Libc } fails { gatepane.data.Invalid } {
+    if gatepane.config.interface_of(place) is .Some(name) {
+        let port = std.text.parse_u64(place[name.len() + 1..place.len()]) catch { _ => 0 }
+        if port == 0 || port > 65_535 { fail bad("$place needs a port.") }
+        return listen_on_interface(name, port.to_u16())?
+    }
+    let addr = std.sys.SocketAddr.parse(place) catch { _ => fail bad("$place isn't an address or interface with a port.") }
+    std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 512 }) catch { fault => fail bad("Can't listen on $place: $fault") }
+}
+
+priv fn read_file(dir: str, name: str) -> str needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let path = std.path.join(dir, name)
+    std.sys.Fs.read_text(path) catch { _ => fail bad("$path can't be read.") }
+}
+
+priv fn open_app(path: str, parts: str) -> gatepane.app.App
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } fails { gatepane.data.Invalid }
+{
+    let config = gatepane.config.load(path, parts)?
+    let ca = gatepane.authority.open(config.ca_certificate, config.ca_key)?
+    std.sys.Fs.make_dir_all(config.data_dir) catch { _ => fail bad("${config.data_dir} can't be created.") }
+    let identities: Vec<Vec<gatepane.app.Identity>> = []
+    for package in config.packages {
+        let own: Vec<gatepane.app.Identity> = []
+        for host in package.hosts {
+            let (chain_pem, key_pem) = gatepane.authority.issue(ca, host.name)?
+            own.push(gatepane.app.Identity { chain_pem, key_pem })
+        }
+        identities.push(own)
+    }
+    let upstreams: Vec<gatepane.app.Upstream> = []
+    for other in config.upstreams {
+        let pem = std.sys.Fs.read(other.ca) catch { _ => fail bad("${other.ca} can't be read.") }
+        let own = tls.TrustStore.from_pem(pem.view_of()) catch { _ => fail bad("${other.ca} isn't a certificate.") }
+        upstreams.push(gatepane.app.Upstream { host: other.host.clone(), address: other.address.clone(), roots: own })
+    }
+    let roots = tls.TrustStore.system() catch { _ => fail bad("The system's certificates can't be read.") }
+    let files: Vec<gatepane.app.WebFile> = []
+    for name in ["index.html", "manage.html", "app.css", "common.js", "approvals.js", "manage.js"] {
+        files.push(gatepane.app.WebFile { name: name.clone(), text: read_file(config.web_dir, name)? })
+    }
+    let (agent_chain, agent_key) = gatepane.authority.issue(ca, config.agent_host)?
+    let agent_identity = gatepane.app.Identity { chain_pem: agent_chain, key_pem: agent_key }
+    gatepane.app.App { config, identities, agent_identity, roots, upstreams, files, started: std.sys.Clock.wall() }
+}
+
+priv fn address_text(peer: Option<u32>) -> str {
+    if peer is .Some(a) { "${a >> 24}.${(a >> 16) & 255}.${(a >> 8) & 255}.${a & 255}" } else { "" }
+}
+
+/// Takes connections one after the other, forever.
+priv fn run_worker(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, listener: std.os.Fd, side: Side)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs, std.os.Libc }
+{
+    while true {
+        match (try std.sys.Net.accept(listener)) {
+            .Ok(fd) => {
+                let _ = std.os.set_option(fd, std.os.IPPROTO_TCP, std.os.TCP_NODELAY, 1) ?? ()
+                let peer: Option<u32> = if (try std.os.peer_addr(fd)) is .Ok(addr) { .Some(addr) } else { .None }
+                if (try gatepane.conn.Conn.plain(move fd)) is .Ok(c) {
+                    match side {
+                        .Agents => {
+                            shelf.with { mut s => s.counts.connections += 1 }
+                            gatepane.proxy.serve(app, shelf, address_text(peer), move c)
+                            shelf.with { mut s => s.counts.connections -= 1 }
+                        },
+                        .Website => gatepane.web.serve(app, shelf, move c),
+                        .Metrics => gatepane.metrics.serve(app, shelf, move c),
+                    }
+                }
+            },
+            .Err(_) => std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 }),
+        }
+    }
+}
+
+/// The port for Prometheus is optional.
+priv fn run_metrics(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, listener: Option<std.os.Fd>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs, std.os.Libc }
+{
+    if listener is .Some(fd) { run_worker(app, shelf, fd, .Metrics) }
+}
+
+priv fn run(path: str, parts: str)
+    needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } fails { gatepane.data.Invalid }
+{
+    let app = open_app(path, parts)?
+    let live = gatepane.live.load(app.config)?
+    let grants = gatepane.secrets.load(app.config)?
+    let https = listen(app.config.https_listen)?
+    errdefer std.sys.Net.close_quiet(move https)
+    let web = listen(app.config.web_listen)?
+    errdefer std.sys.Net.close_quiet(move web)
+    let metrics: Option<std.os.Fd> = if app.config.metrics_listen is .Some(place) { .Some(listen(place)?) } else { .None }
+    let shelf = std.sync.Mutex.new(gatepane.store.Store.new(move live, move grants))
+    let free = std.tasks.Tasks.carrier_limit() - WEB_WORKERS - SENDERS - METRICS_WORKERS - 8
+    let workers = std.num.min(free, MAX_AGENT_WORKERS)
+    shelf.with { mut s => s.counts.limit = workers }
+    std.sys.Stdio.eprintln("Gatepane: services on ${app.config.https_listen}, website on ${app.config.public_url}, $workers connections at once")
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _i in 0..workers { tasks.push_linear(fork { run_worker(app, shelf, https, .Agents) }) }
+        for _i in 0..WEB_WORKERS { tasks.push_linear(fork { run_worker(app, shelf, web, .Website) }) }
+        for _i in 0..METRICS_WORKERS { tasks.push_linear(fork { run_metrics(app, shelf, metrics) }) }
+        for _i in 0..SENDERS { tasks.push_linear(fork { gatepane.forward.run_sender(app, shelf) }) }
+        Vec.drain_with(move tasks) { move task => task.join_ok() }
+    }
+    std.sys.Net.close_quiet(move https)
+    std.sys.Net.close_quiet(move web)
+    if move metrics is .Some(listener) { std.sys.Net.close_quiet(move listener) }
+    let _ = std.sync.Mutex.into_inner(move shelf)
+}
+
+pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
+    let args = std.os.args()
+    if args.len() < 1 || args.len() > 2 {
+        std.sys.Stdio.eprintln("Usage: gatepane CONFIG.yaml [FOLDER]")
+        return 2
+    }
+    provide { std.tasks.PoolTasks } {
+        try {
+            run(args[0], if args.len() == 2 { args[1] } else { PARTS })?
+            0
+        } catch {
+            gatepane.data.Invalid { message } => {
+                std.sys.Stdio.eprintln("Gatepane can't start: $message")
+                1
+            },
+        }
+    }
+}

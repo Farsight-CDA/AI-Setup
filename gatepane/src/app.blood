@@ -1,0 +1,135 @@
+/// What all connections share, and the few answers that Gatepane writes itself.
+namespace gatepane.app
+
+/// The certificate that a service's programs see.
+pub struct Identity {
+    pub chain_pem: Vec<u8>,
+    pub key_pem: Vec<u8>,
+}
+
+/// Another address than the public one for a host, and the roots that its certificate must end at. For tests.
+pub struct Upstream {
+    pub host: str,
+    pub address: str,
+    pub roots: tls.TrustStore,
+}
+
+/// One file of the website.
+pub struct WebFile {
+    pub name: str,
+    pub text: str,
+}
+
+pub struct App {
+    pub config: gatepane.config.Config,
+    /// One per host of each package, in the same order.
+    pub identities: Vec<Vec<Identity>>,
+    /// For the AI's own endpoints.
+    pub agent_identity: Identity,
+    pub roots: tls.TrustStore,
+    pub upstreams: Vec<Upstream>,
+    pub files: Vec<WebFile>,
+    pub started: std.time.Timestamp,
+}
+
+pub const SECOND: u64 = 1_000_000_000
+/// How long a connection may do nothing while something is expected.
+pub const IDLE: u64 = 300_000_000_000
+pub const DIAL_SECONDS: i64 = 10
+pub const HANDSHAKE: u64 = 15_000_000_000
+/// How long an unused connection stays open.
+pub const KEEP_ALIVE: u64 = 90_000_000_000
+/// The largest body that's checked or approved.
+pub const MAX_BODY: u64 = 10_485_760
+/// The largest answer that's kept after an approval.
+pub const MAX_ANSWER: u64 = 52_428_800
+
+@derive(std.Json)
+pub struct ErrorAnswer {
+    pub error: str,
+    pub message: str,
+}
+
+pub fn from_now(span: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + span }
+
+pub fn time_text(t: std.time.Timestamp) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: t.ns - t.ns % 1_000_000_000 }) }
+
+pub fn error_json(error: str, message: str) -> str { std.json.encode(ErrorAnswer { error: error.clone(), message: message.clone() }) }
+
+pub fn header(name: str, value: str) -> gatepane.wire.Header { gatepane.wire.Header { name: name.clone(), value: value.clone() } }
+
+/// An answer written by Gatepane.
+pub struct Own {
+    pub status: u64,
+    pub headers: Vec<gatepane.wire.Header> = [],
+    pub content_type: str = "application/json",
+    pub body: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+pub fn own_json(status: u64, json: str) -> Own {
+    let body = std.bytes.Bytes.new()
+    body.push_str(json)
+    body.push_str("\n")
+    Own { status, body }
+}
+
+pub fn own_error(status: u64, error: str, message: str) -> Own {
+    let out = own_json(status, error_json(error, message))
+    out.headers.push(header("Gatepane", error))
+    out
+}
+
+/// Sends `own`. False means the connection is over.
+pub fn send_own(mut c: gatepane.conn.Conn, own: Own, method: str, close: bool) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let headers = own.headers.clone()
+    if own.status != 204 {
+        headers.push(header("Content-Type", own.content_type))
+        headers.push(header("Content-Length", "${own.body.len()}"))
+    }
+    headers.push(header("Cache-Control", "no-store"))
+    headers.push(header("X-Content-Type-Options", "nosniff"))
+    if close { headers.push(header("Connection", "close")) }
+    let out = gatepane.wire.head_bytes("HTTP/1.1 ${own.status} ${gatepane.wire.reason(own.status)}", headers)
+    if method != "HEAD" && own.status != 204 { out.push_bytes(own.body.view_of()) }
+    (try c.write_all(out.view_of(), from_now(IDLE))) is .Ok(_) && !close
+}
+
+@derive(std.Json)
+priv struct LogLine {
+    at: str,
+    who: str,
+    target: str,
+    method: str,
+    path: str,
+    decision: str,
+    status: u64,
+}
+
+@derive(std.Json)
+priv struct ChangeLine {
+    at: str,
+    who: str,
+    change: str,
+}
+
+/// Writes a line about changed settings, or without a name about Gatepane itself.
+pub fn log_change(who: str, change: str) needs { std.sys.Stdio, std.sys.Clock } {
+    std.sys.Stdio.eprintln(std.json.encode(ChangeLine { at: time_text(std.sys.Clock.wall()), who: who.clone(), change: change.clone() }))
+}
+
+/// Writes one line per request: never keys, queries or bodies. `who` is the address of the AI's machine, or somebody
+/// on the website.
+pub fn log(who: str, target: str, method: str, path: str, decision: str, status: u64) needs { std.sys.Stdio, std.sys.Clock } {
+    let end = path.find("?") ?? path.len()
+    std.sys.Stdio.eprintln(std.json.encode(LogLine {
+        at: time_text(std.sys.Clock.wall()),
+        who: who.clone(),
+        target: target.clone(),
+        method: method.clone(),
+        path: path[0..end].clone(),
+        decision: decision.clone(),
+        status,
+    }))
+}

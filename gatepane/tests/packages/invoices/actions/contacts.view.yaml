@@ -1,0 +1,6 @@
+text: View contacts
+routes:
+  - route: GET /v1/contacts
+    query: contacts.view.schema.yaml
+  - route: GET /v1/contacts/{id}
+    query: none

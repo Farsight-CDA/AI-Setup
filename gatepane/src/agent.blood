@@ -1,0 +1,336 @@
+/// The endpoints for the AI at `https://gatepane.internal`.
+namespace gatepane.agent
+
+@derive(std.Json)
+priv struct ServiceLine {
+    name: str,
+    hosts: Vec<str>,
+    description: str,
+}
+
+@derive(std.Json)
+priv struct ServiceList {
+    services: Vec<ServiceLine>,
+}
+
+@derive(std.Json)
+priv struct ServiceDetail {
+    name: str,
+    hosts: Vec<str>,
+    description: str,
+    docs: str,
+    allowed: Vec<str>,
+    needs_approval: Vec<str>,
+    note: str,
+}
+
+@derive(std.Json)
+priv struct SecretLine {
+    name: str,
+    access: str,
+    fields: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct SecretList {
+    secrets: Vec<SecretLine>,
+}
+
+@derive(std.Json)
+priv struct RequestLine {
+    id: str,
+    state: str,
+    summary: str,
+}
+
+@derive(std.Json)
+priv struct RequestList {
+    requests: Vec<RequestLine>,
+}
+
+@derive(std.Json)
+priv struct Decision {
+    decision: str,
+    message: str,
+}
+
+@derive(std.Json)
+priv struct PendingAnswer {
+    error: str,
+    message: str,
+    id: str,
+}
+
+@derive(std.Json)
+priv struct FieldProblem {
+    field: str,
+    message: str,
+}
+
+@derive(std.Json)
+priv struct StructureAnswer {
+    error: str,
+    message: str,
+    problems: Vec<FieldProblem>,
+}
+
+priv const LOOK_EVERY: u64 = 250_000_000
+priv const MAX_NOTE: u64 = 2_000
+/// More than any body here needs.
+pub const MAX_POST: u64 = 65_536
+
+priv fn not_found(what: str) -> gatepane.app.Own { gatepane.app.own_error(404, "not_found", what) }
+
+priv fn pending(id: str) -> gatepane.app.Own {
+    let out = gatepane.app.own_json(403, std.json.encode(PendingAnswer {
+        error: "approval_pending",
+        message: "The user has to approve this in Gatepane.",
+        id: id.clone(),
+    }))
+    out.headers.push(gatepane.app.header("Gatepane", "approval_pending"))
+    out
+}
+
+pub fn invalid_structure(problems: Vec<gatepane.schema.Problem>) -> gatepane.app.Own {
+    let listed: Vec<FieldProblem> = []
+    for p in problems { listed.push(FieldProblem { field: p.field.clone(), message: p.message.clone() }) }
+    let out = gatepane.app.own_json(403, std.json.encode(StructureAnswer {
+        error: "invalid_structure",
+        message: "Fix these fields and send the request again.",
+        problems: listed,
+    }))
+    out.headers.push(gatepane.app.header("Gatepane", "invalid_structure"))
+    out
+}
+
+priv fn list_services(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>) -> gatepane.app.Own {
+    let lines: Vec<ServiceLine> = []
+    let services = shelf.with { mut s => s.live.services.clone() }
+    for s in services {
+        let package = app.config.packages[s.package]
+        lines.push(ServiceLine { name: s.id.clone(), hosts: package.host_names(), description: package.description.clone() })
+    }
+    gatepane.app.own_json(200, std.json.encode(ServiceList { services: lines }))
+}
+
+priv fn describe_service(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, name: str) -> gatepane.app.Own {
+    let services = shelf.with { mut s => s.live.services.clone() }
+    for s in services {
+        if s.id != name { continue }
+        let package = app.config.packages[s.package]
+        let allowed: Vec<str> = []
+        let needs_approval: Vec<str> = []
+        for i in 0..package.actions.len() {
+            match s.chosen[i] {
+                .Allow => allowed.push(package.actions[i].text.clone()),
+                .Approval => needs_approval.push(package.actions[i].text.clone()),
+                .Deny => (),
+            }
+        }
+        return gatepane.app.own_json(200, std.json.encode(ServiceDetail {
+            name: s.id.clone(),
+            hosts: package.host_names(),
+            description: package.description.clone(),
+            docs: package.docs.clone(),
+            allowed,
+            needs_approval,
+            note: "Everything else is denied.",
+        }))
+    }
+    not_found("There is no service with this name.")
+}
+
+/// What the program gets for a request that needed approval, once its state is final.
+priv fn result_of(e: gatepane.store.Entry) -> gatepane.app.Own {
+    let error: (u64, str) = match e.state {
+        .Waiting | .Sending | .Granted => return pending(e.id),
+        .Denied => (403, "denied_by_user"),
+        .Expired | .Withdrawn => (403, "expired"),
+        .NotSent => (502, "not_sent"),
+        .OutcomeUnknown => (502, "outcome_unknown"),
+        .Answered => {
+            let .Some(answer) = e.answer else { return gatepane.app.own_error(502, "outcome_unknown", "The answer is missing.") }
+            if answer.too_large {
+                return gatepane.app.own_error(502, "answer_too_large", "The service did it and answered with status ${answer.status}, but the answer was too large to keep.")
+            }
+            let headers: Vec<gatepane.wire.Header> = []
+            let content_type = "application/octet-stream"
+            for h in answer.headers {
+                if gatepane.wire.same(h.name, "Content-Type") { content_type = h.value.clone() } else if !gatepane.wire.same(h.name, "Cache-Control") && !gatepane.wire.same(h.name, "X-Content-Type-Options") { headers.push(h.clone()) }
+            }
+            headers.push(gatepane.app.header("Gatepane-Request", e.id))
+            return gatepane.app.Own { status: answer.status, headers, content_type, body: answer.body.clone() }
+        },
+    }
+    gatepane.app.own_error(error.0, error.1, decision_of(e).message)
+}
+
+/// What became of a request, for whoever waits for it.
+priv fn decision_of(e: gatepane.store.Entry) -> Decision {
+    match e.state {
+        .Denied => Decision { decision: "denied", message: if e.deny_reason is .Some(text) { "The user denied this: $text" } else { "The user denied this." } },
+        .Expired => Decision { decision: "expired", message: "Nobody decided in time. Nothing was sent." },
+        .Withdrawn => Decision { decision: "withdrawn", message: "You withdrew this. Nothing was sent." },
+        .NotSent => Decision { decision: "approved", message: "The service couldn't be reached. Nothing was sent." },
+        .OutcomeUnknown => Decision { decision: "approved", message: "It was sent, but the connection broke before the answer. Check with the service whether it happened." },
+        .Answered => Decision { decision: "approved", message: "It was sent. Run the same command again for the answer." },
+        .Granted => Decision { decision: "approved", message: "Run the same command again." },
+        .Waiting | .Sending => Decision { decision: "waiting", message: "The user hasn't decided yet." },
+    }
+}
+
+/// Waits for a final state. `None` means that the program hung up, or that there is no such request.
+priv fn wait_for(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, id: str, mut c: gatepane.conn.Conn) -> Option<gatepane.store.Entry>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let keep = app.config.keep_seconds
+    while true {
+        let .Some(outline) = gatepane.store.peek(shelf, id, keep) else { return .None }
+        if outline.state.is_final() { return gatepane.store.get(shelf, id, keep) }
+        if c.hung_up(LOOK_EVERY) { return .None }
+    }
+    .None
+}
+
+/// Answers a request that needs approval, whether it's new or was sent before. `None` means the connection is over.
+pub fn answer_asked(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, entry: gatepane.store.Entry, mut c: gatepane.conn.Conn) -> Option<gatepane.app.Own>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    if !(entry.state is .Sending) { return .Some(result_of(entry)) }
+    // It's approved, so the answer comes at any moment.
+    let .Some(done) = wait_for(app, shelf, entry.id, mut c) else { return .None }
+    .Some(result_of(done))
+}
+
+/// What this machine asked for, newest first. For programs that don't show Gatepane's answer.
+priv fn list_requests(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str) -> gatepane.app.Own needs { std.sys.Clock } {
+    let (entries, _) = gatepane.store.changed(shelf, 0, app.config.keep_seconds)
+    let lines: Vec<RequestLine> = []
+    for k in 0..entries.len() {
+        let e = entries[entries.len() - 1 - k]
+        if e.who == who { lines.push(RequestLine { id: e.id.clone(), state: e.state.name(), summary: e.summary.clone() }) }
+    }
+    gatepane.app.own_json(200, std.json.encode(RequestList { requests: lines }))
+}
+
+priv fn unreadable(fault: gatepane.data.Invalid) -> gatepane.app.Own { gatepane.app.own_error(503, "source_unreachable", fault.message) }
+
+/// Which secrets there are. The values need another request.
+priv fn list_secrets(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>) -> gatepane.app.Own
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns }
+{
+    let all: Vec<gatepane.secrets.Found> = match (try gatepane.secrets.read_all(app, shelf)) {
+        .Ok(found) => found.clone(),
+        .Err(fault) => return unreadable(fault),
+    }
+    let grants = gatepane.store.granted(shelf, app.config.keep_seconds)
+    let lines: Vec<SecretLine> = []
+    for f in all {
+        let access = "needs_approval"
+        for g in grants { if g.source == f.source && g.entry == f.secret.id { access = "allowed" } }
+        lines.push(SecretLine { name: f.secret.name.clone(), access, fields: f.secret.field_names() })
+    }
+    gatepane.app.own_json(200, std.json.encode(SecretList { secrets: lines }))
+}
+
+/// The plain value of one field, if a person approved the secret. Otherwise, this asks for it.
+priv fn read_secret(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, name: str, field: str) -> gatepane.app.Own
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns }
+{
+    let all: Vec<gatepane.secrets.Found> = match (try gatepane.secrets.read_all(app, shelf)) {
+        .Ok(found) => found.clone(),
+        .Err(fault) => return unreadable(fault),
+    }
+    let named: Vec<gatepane.secrets.Found> = []
+    for f in all { if f.secret.name == name { named.push(f.clone()) } }
+    if named.is_empty() { return not_found("There is no secret with this name. See /secrets.") }
+    if named.len() > 1 { return gatepane.app.own_error(409, "ambiguous_name", "Several secrets have this name. The user has to rename them.") }
+    let secret = named[0].secret
+    let values: Vec<gatepane.sources.Field> = []
+    for f in secret.fields { if f.name == field { values.push(f.clone()) } }
+    if values.is_empty() { return not_found("This secret has no field with this name. See /secrets.") }
+    if values.len() > 1 { return gatepane.app.own_error(409, "ambiguous_name", "Several fields of this secret have this name. The user has to rename them.") }
+
+    let draft = gatepane.store.Draft {
+        service: "secrets",
+        title: named[0].source.clone(),
+        host: "",
+        action: "",
+        summary: "Use the secret ${gatepane.rules.quoted(name)}",
+        who: who.clone(),
+        message: gatepane.store.Message { method: "GET", target: "${named[0].source}/${secret.id}", headers: [], body: std.bytes.Bytes.new() },
+        secret: .Some(gatepane.store.Wanted { source: named[0].source.clone(), entry: secret.id.clone(), name: name.clone(), fields: secret.field_names(), asked: [field.clone()] }),
+    }
+    let limits = gatepane.store.Limits { approval_seconds: app.config.approval_seconds, keep_seconds: app.config.keep_seconds }
+    let asked: Option<gatepane.store.Entry> = gatepane.store.ask(shelf, move draft, limits) catch { _ => .None }
+    let .Some(entry) = asked else { return too_many() }
+    if !(entry.state is .Granted) { return result_of(entry) }
+    let body = std.bytes.Bytes.new()
+    body.push_str(values[0].open() catch { fault => return unreadable(fault) })
+    gatepane.app.Own { status: 200, content_type: "text/plain; charset=utf-8", body }
+}
+
+pub fn too_many() -> gatepane.app.Own { gatepane.app.own_error(429, "too_many_waiting", "Too many requests are waiting for the user already. Withdraw some or wait.") }
+
+/// Answers a request to the AI's own endpoints. `None` means the connection is over.
+pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, method: str, target: str, data: std.bytes.Bytes, mut c: gatepane.conn.Conn) -> Option<gatepane.app.Own>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Dns }
+{
+    let at = target.find("?") ?? target.len()
+    let parts = target[0..at].clone().split("/")
+    let reading = method == "GET" || method == "HEAD"
+    let count = parts.len()
+    if count == 2 && parts[1] == "services" {
+        if !reading { return .Some(wrong_method()) }
+        return .Some(list_services(app, shelf))
+    }
+    if count == 3 && parts[1] == "services" {
+        if !reading { return .Some(wrong_method()) }
+        return .Some(describe_service(app, shelf, parts[2]))
+    }
+    if count == 2 && parts[1] == "secrets" {
+        if !reading { return .Some(wrong_method()) }
+        return .Some(list_secrets(app, shelf))
+    }
+    if count == 4 && parts[1] == "secrets" {
+        if !reading { return .Some(wrong_method()) }
+        let .Some(name) = gatepane.body.decode_part(parts[2]) else { return .Some(not_found("The name isn't encoded correctly.")) }
+        let .Some(field) = gatepane.body.decode_part(parts[3]) else { return .Some(not_found("The field isn't encoded correctly.")) }
+        let own = read_secret(app, shelf, who, name, field)
+        let error = gatepane.wire.find_header(own.headers, "Gatepane") ?? "allow"
+        gatepane.metrics.log(shelf, who, "secrets", method, target, if error == "approval_pending" { "approval" } else { error }, own.status)
+        return .Some(own)
+    }
+    if count == 2 && parts[1] == "requests" {
+        if !reading { return .Some(wrong_method()) }
+        return .Some(list_requests(app, shelf, who))
+    }
+    if count == 3 && parts[1] == "wait" {
+        if !reading { return .Some(wrong_method()) }
+        if gatepane.store.peek(shelf, parts[2], app.config.keep_seconds) is .None { return .Some(not_found("There is no request with this ID.")) }
+        let .Some(entry) = wait_for(app, shelf, parts[2], mut c) else { return .None }
+        return .Some(gatepane.app.own_json(200, std.json.encode(decision_of(entry))))
+    }
+    if count == 3 && parts[1] == "requests" {
+        if method != "DELETE" { return .Some(wrong_method()) }
+        return .Some(changed_answer(gatepane.store.decide(shelf, parts[2], .Withdrawn, .None, app.config.keep_seconds)))
+    }
+    if count == 4 && parts[1] == "requests" && parts[3] == "note" {
+        if method != "POST" { return .Some(wrong_method()) }
+        if data.len() > MAX_NOTE { return .Some(gatepane.app.own_error(413, "too_large", "The note can have at most $MAX_NOTE bytes.")) }
+        let text = std.text.from_utf8_slice(data.view_of()) catch { _ => return .Some(gatepane.app.own_error(400, "invalid_body", "The note isn't valid UTF-8.")) }
+        let note = std.text.trim(text)
+        return .Some(changed_answer(gatepane.store.annotate(shelf, parts[2], if note.is_empty() { .None } else { .Some(note.clone()) }, app.config.keep_seconds)))
+    }
+    .Some(not_found("Gatepane has /services, /services/{service}, /secrets, /secrets/{secret}/{field}, /requests, /wait/{id}, POST /requests/{id}/note and DELETE /requests/{id}."))
+}
+
+priv fn changed_answer(how: gatepane.store.Decided) -> gatepane.app.Own {
+    match how {
+        .Done => gatepane.app.Own { status: 204 },
+        .Late => gatepane.app.own_error(409, "already_decided", "This request isn't waiting anymore."),
+        .Missing => not_found("There is no request with this ID."),
+    }
+}
+
+priv fn wrong_method() -> gatepane.app.Own { gatepane.app.own_error(405, "method_not_allowed", "This method isn't supported here.") }

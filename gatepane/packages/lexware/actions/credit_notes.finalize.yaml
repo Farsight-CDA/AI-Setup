@@ -1,0 +1,7 @@
+text: Create and finalize credit notes, which can't be undone
+details: "Gives a customer money back. If it belongs to an invoice, the customer owes less right away. Lexware doesn't send it by itself."
+summary: "Finalize a credit note for {body.address.name|body.address.contactId}"
+routes:
+  - route: POST /v1/credit-notes?finalize=true
+    query: credit_notes.finalize.schema.yaml
+    body: any

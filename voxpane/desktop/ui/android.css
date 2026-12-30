@@ -1,0 +1,351 @@
+:root { --accent: #a4eff0; --secondary: #b5bed1; --line: #323949; --tint: #1d212c; color-scheme: dark; font: 16px system-ui; background: #101218; color: #f4f6ff;
+  /* Only the answer can be enlarged, see zoom.ts. */
+  touch-action: pan-x pan-y }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column;
+  padding-top: max(32px, env(safe-area-inset-top)) }
+header { display: flex; align-items: center; justify-content: space-between }
+header { flex: none; gap: 6px }
+header button { background: transparent }
+#switcher, #attach, #settings { display: flex; align-items: center; gap: 8px; padding-inline: 4px }
+#switcher { min-width: 0; font-size: 17px; font-weight: 600; padding-block: 4px }
+.session-label { min-width: 0; text-align: left; line-height: 21px }
+#title, #currentModel, #origin { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+#currentModel, #origin { color: #b9d8da; font-size: 12px; line-height: 16px; font-weight: 400 }
+#switcher svg, #attach svg, #settings svg { width: 20px; flex: none; stroke: #a4eff0; stroke-width: 1.8; fill: none; stroke-linecap: round }
+button, input, select { font: inherit; color: inherit; background: #222634; border: 0;
+  border-radius: 14px; padding: 12px; min-height: 46px; max-width: 100% }
+button { font-weight: 550; touch-action: manipulation }
+button:disabled { opacity: .48 }
+main { flex: 1; min-height: 0; overflow: auto }
+section { max-width: 640px; margin: 10vh auto 0; padding: 0 18px }
+h1 { font-size: 24px; overflow-wrap: anywhere }
+p, footer, label { color: #bec4d7; line-height: 1.5; overflow-wrap: anywhere }
+.icons { position: absolute }
+#startup { margin: 0 auto; height: 100%; position: relative }
+#startup, #pairing, #naming { background: radial-gradient(ellipse 300px 270px at 50% 36%, #30224e, #1c1a2b 52%, #101218) }
+#startupSettings { position: absolute; top: 5px; right: max(9px, env(safe-area-inset-right)); background: transparent;
+  display: grid; place-items: center; width: 48px; height: 48px; color: #a4eff0 }
+#startupSettings svg { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
+/* The message stays in the middle, everything to tap is within reach of the thumb. */
+.connectView { max-width: 440px; margin-inline: auto; padding-bottom: max(24px, env(safe-area-inset-bottom)) }
+#stageView { height: 100%; padding-top: 56px; overflow-y: auto }
+#pairing, #naming { display: flex; flex-direction: column }
+:is(#pairing, #naming) .connectView { flex: 1; width: 100%; padding-bottom: 0 }
+#pairing header { min-height: 56px }
+.connectView .message { flex: 1 0 auto; justify-content: center; gap: 26px }
+.connectView h1 { font-size: 24px; letter-spacing: -.4px }
+.connectView .logo { width: 92px; height: 92px; stroke: none; filter: drop-shadow(0 0 26px #b987ff55) }
+.connectView [role=alert]:not(.message) { color: #ffba73 }
+.connectView .message[role=alert] { color: inherit; font-size: inherit }
+#pairCommand, #naming .profiles { width: 100% }
+.choices button { min-height: 54px; border-radius: 17px; font-size: 16px; font-weight: 600; background: #2a3140 }
+.choices .primary { background: #a4eff0; color: #07252d }
+.choices .quiet { min-height: 46px; background: transparent; color: #b5bed1 }
+.terminal .copy { display: grid; place-items: center; flex: none; width: 46px; padding: 0; background: transparent; color: #b5bed1 }
+.terminal .copied { color: #83dfb9 }
+@media (prefers-reduced-motion: no-preference) {
+  .bridge.failed { animation: show-error .22s ease-out }
+}
+@keyframes show-error { from { opacity: 0 } }
+section.settings-page { margin-top: 6px; min-height: calc(100% - 6px); padding-bottom: max(32px, env(safe-area-inset-bottom)) }
+.settings-page header { justify-content: flex-start; min-height: 60px }
+.settings-page h1 { font-size: 22px; letter-spacing: -.4px; margin: 0; min-width: 0 }
+#settingsHeader h1 { font-size: 27px }
+.settings-page h2, legend { margin: 23px 4px 10px; font-size: 14px; font-weight: 600; color: #a4eff0 }
+.settings-page svg:not(:where(.bridge svg, .logo)) { display: block; flex: none; width: 21px; height: 21px; stroke: currentColor; stroke-width: 1.8;
+  fill: none; stroke-linecap: round; stroke-linejoin: round }
+.settings-page .back { display: grid; place-items: center; width: 48px; margin-left: -12px; flex: none }
+.settings-page .back svg { width: 24px; height: 24px }
+#preferences { display: flex; flex-direction: column }
+#preferences > small { text-align: center; color: #abb4c6; font-size: 12px; padding-top: 24px; margin-top: auto }
+#version { user-select: all }
+#done { margin-left: auto; padding-right: 2px; color: #a4eff0 }
+#modelHeader { display: none }
+#defaultTitle .cardRole { margin-top: 5px; font-size: 14px; letter-spacing: normal }
+#preferences:has(#defaultTitle:not(:empty)) { height: calc(100% - 6px); gap: 12px }
+#preferences:has(#defaultTitle:not(:empty)) > :is(#settingsHeader, #currentProfile, #appSettings, small) { display: none }
+#modelHeader:has(#defaultTitle:not(:empty)) { display: flex }
+#defaultPicker { flex: none }
+#modelHeader:has(#defaultTitle:not(:empty)) + #defaultPicker { flex: 1; overflow-y: auto }
+#defaultPicker .modelCards { gap: 0; border-radius: 0 0 19px 19px; overflow: hidden }
+#defaultPicker .modelCard { background: #1d212c; min-height: 72px; border: 0; border-radius: 0; padding: 9px 15px;
+  gap: 12px; font-size: 15px; position: relative }
+#defaultPicker .modelCard::before { margin-inline: 6px }
+#defaultPicker .cardText { font-size: 15px }
+#defaultPicker .cardRole { font-size: 13px }
+#defaultPicker .modelName { white-space: normal; overflow-wrap: anywhere }
+#defaultPicker .modelCard + .modelCard::after, .profile + .profile::after {
+  content: ""; position: absolute; inset: 0 15px auto; height: 1px; background: #343946 }
+#manageProfiles, .profile { display: flex; align-items: center; text-align: left; gap: 12px; min-height: 72px;
+  overflow-wrap: anywhere; padding: 12px 15px; font-weight: 600 }
+#manageProfiles { margin-top: 13px; width: 100%; background: #1d212c; border-radius: 19px }
+#manageProfiles svg { margin-inline: 7px; color: #c1cbdf }
+.profile svg:last-child { margin-left: auto; color: #aeb8ca }
+#manageProfiles svg:last-child { width: 18px; margin: 0 0 0 auto }
+.profiles { background: #1d212c; border-radius: 19px; overflow: hidden }
+.profile { width: 100%; position: relative; background: transparent; border-radius: 0 }
+.profile > span { min-width: 0 }
+.profile svg:first-child { width: 35px; height: 35px; padding: 7px; background: #2c3241; color: #c5cfdf; border-radius: 11px }
+.profile.active { background: linear-gradient(115deg,#20363e,#1b2b35) }
+.profile.active svg:first-child { background: #30525a }
+.profile.active svg { color: #a4eff0 }
+.profile.active strong::after { content: ""; display: inline-block; vertical-align: middle; width: 7px; height: 7px;
+  background: #82e1be; border-radius: 50%; margin-left: 7px }
+/* The models belong to the connection. One frame holds both. */
+#currentProfile, #defaultPicker .modelCards { border: 1.5px solid #3c6670 }
+#currentProfile { flex: none; margin-top: 7px }
+#currentProfile strong { font-size: 18px }
+#currentProfile:not(:has(~ #defaultPicker[hidden])) { border-bottom: 0; border-radius: 19px 19px 0 0 }
+#defaultPicker .modelCards { border-top: 0 }
+#switchProfile, #storageSheet { padding-top: 20px }
+#switchList, #newStorages { overflow-y: auto; background: #222734 }
+/* Names are edited in place, within the row of their connection. */
+.profile input { flex: 1; min-width: 0; padding: 0; background: none; outline: none; font-weight: 600 }
+label.profile { color: inherit }
+.profile[role=radio]:not([aria-checked=true]) .symbol:last-child { visibility: hidden }
+.profile[aria-checked=true] .symbol:last-child { color: #a4eff0 }
+.settings-page button:enabled:active { background: #283744 }
+input[type=checkbox] { vertical-align: middle; min-height: 0; width: 18px; height: 18px }
+select { width: 100%; margin-top: 6px }
+#talk { background: #a4eff0; color: #07252d }
+#forget, #addProfile, #switchAdd { display: flex; align-items: center; gap: 10px; justify-content: center; background: transparent }
+#forget { color: #ffb1b1 }
+#switchAdd { color: #a4eff0 }
+#addProfile { width: 100% }
+#profileEditor { margin: 0 auto; height: 100dvh; max-height: 100dvh; overflow-y: auto; border-radius: 0; background: #101218;
+  padding: calc(max(32px, env(safe-area-inset-top)) + 6px) 18px max(32px, env(safe-area-inset-bottom)) }
+#profileEditor > * { flex: none }
+#editStorage { margin-top: 13px }
+#profileStatus, #switchStatus { font-size: 14px; color: #bec4d7; overflow-wrap: anywhere }
+#profileStatus, #switchStatus { color: #a4eff0 }
+:is(#profileStatus, #switchStatus).error { color: #ffb1b1 }
+:is(#profileStatus, #switchStatus):empty { display: none }
+#addProfile { border: 1px solid #3c515c; color: #a4eff0; margin-top: 13px; min-height: 51px }
+fieldset { margin: 12px 0; border: 0; padding: 0; min-width: 0 }
+legend { padding: 0; margin-top: 0 }
+#quality { margin-top: 23px }
+fieldset label { padding: 14px 15px; display: flex; align-items: center; gap: 14px; font-size: 15px; font-weight: 600; color: inherit; background: #1d212c }
+fieldset label:first-of-type { border-radius: 19px 19px 0 0 }
+fieldset label:last-child { border-radius: 0 0 19px 19px }
+fieldset label + label { border-top: 1px solid #343c49 }
+fieldset input { accent-color: #a4eff0; min-height: 18px; width: 18px; flex: none; margin: 0 }
+fieldset label:has(:checked) { color: #a4eff0 }
+fieldset small, .profiles small, #manageProfiles small { display: block; margin-top: 3px; color: #aeb8ca; font-size: 13px; font-weight: 400 }
+#conversation { height: 100%; margin: 0; max-width: none; padding: 0; display: flex; flex-direction: column; position: relative }
+body.in-chat { background: #193438 }
+#conversation { background: #101218 }
+#conversation header { --action-gap: 17px; gap: var(--action-gap); justify-content: flex-start;
+  position: relative; height: 50px; padding: 0 var(--action-gap) 0 10px; background: #193438; box-shadow: inset 0 -1px #91e7e727 }
+#conversation header :is(#attach, #settings) svg { color: #b9d8da; stroke: currentColor }
+#switcher[aria-busy=true]::before, #sessions [aria-busy=true]::before {
+  content: ""; display: inline-block; flex: none; width: 12px; height: 12px;
+  border: 2px solid #a4eff042; border-top-color: #a4eff0; border-right-color: #a4eff0;
+  border-radius: 50%; vertical-align: middle; animation: processing 1s linear infinite;
+}
+@keyframes processing { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) {
+  #switcher[aria-busy=true]::before, #sessions [aria-busy=true]::before { animation: none }
+}
+#conversation header #switcher { margin-right: auto }
+/* A page or PDF opened from the answer shows where it comes from. */
+#conversation.linked #currentModel, #conversation:not(.linked) :is(.document, #origin) { display: none }
+#switcher .document { stroke: #eef1f7; stroke-linejoin: round }
+#stage { position: relative; flex: 1; min-height: 0 }
+.splash { position: absolute; inset: 0; pointer-events: none; display: grid; place-content: center; justify-items: center;
+  background: radial-gradient(circle at center, #241c36, #101218 220px) }
+#waiting { gap: 12px; color: #b6afc8; font-size: 13px; font-variant-numeric: tabular-nums }
+#waiting[hidden] { opacity: 0 }
+#conversation:is([inert], :has(#waiting:not([hidden]))) #switcher::before { display: none }
+/* Keep the opening announcement for screen readers. A short switch only needs the light under the header. */
+body:has(#conversation[inert]) footer { opacity: 0 }
+#conversation[inert] :is(#waiting, .progress) { visibility: hidden }
+#conversation[inert] header button { opacity: 1 }
+#opening { position: absolute; inset: 50px 0 0; z-index: 2; pointer-events: none; background: #10121891 }
+#opening, #opening .splash { opacity: 0 }
+#conversation[inert] #opening { opacity: 1 }
+#conversation[inert] #opening .splash { opacity: 1; transition: opacity 0s 1.2s }
+#conversation[inert] #opening::after { content: ""; position: absolute; inset: 0 0 auto; height: 3px;
+  background: linear-gradient(90deg, transparent, #75f9ff, #dff, transparent) center / 55% 100% no-repeat #326167 }
+#overlay { z-index: 3 }
+@media (prefers-reduced-motion: no-preference) {
+  #waiting { transition: opacity .18s, display .18s allow-discrete }
+  #waiting svg { animation: breathe 3s ease-in-out infinite }
+  #opening, #opening .splash { transition: opacity .24s }
+  #conversation[inert] #opening { transition-duration: .18s }
+  #conversation[inert] #opening::after { animation: sweep .75s linear 2, dimLine .3s 1.2s forwards }
+  #conversation[inert] #opening .splash { transition: opacity .48s ease-in-out 1.2s }
+  #conversation[inert] #opening svg { animation: breathe 3s ease-in-out 1.2s infinite }
+}
+@keyframes sweep { from { background-position-x: -123% } to { background-position-x: 223% } }
+@keyframes dimLine { to { opacity: 0 } }
+@keyframes breathe {
+  0%, 100% { transform: scale(.94); opacity: .8 }
+  50% { transform: scale(1.09); filter: drop-shadow(0 0 18px #b987ff66) }
+}
+/* A hint below the title bar takes the place of the heading. The microphone stays clear of the list. */
+#start { position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px 16px calc(env(safe-area-inset-bottom) + 116px) }
+#start > * { max-width: 608px; margin-inline: auto }
+body:has(> footer:not(:empty)) .startTitle { visibility: hidden }
+iframe { display: block; border: none; height: 100%; width: 100%; background: #191c23 }
+/* The question rises from the bottom like the other sheets. The title bar stays usable. */
+#conversation #question { flex: none; --mic: 62px }
+#conversation #question:not(.collapsed) { position: absolute; inset: 50px 0 0; padding-top: 24px; z-index: 1; display: grid; place-items: end center; background: #0a0e1880 }
+#conversation:has(> #question:not([hidden], .collapsed)) > #stage { filter: blur(3px) grayscale(40%); pointer-events: none }
+#conversation:has(> #question:not([hidden], .collapsed)) #overlay { visibility: hidden }
+#conversation .question-dialog { width: min(100%, 640px); height: auto; border: 0; border-radius: 24px 24px 0 0; box-shadow: 0 -15px 40px #0006;
+  padding: 16px 18px max(22px, env(safe-area-inset-bottom)) }
+#conversation .question-head { min-height: 40px; margin-bottom: 4px; font-size: 13px }
+#conversation #question .question-head button { padding: 8px 4px }
+#conversation #question .question-steps button { height: 40px; padding: 0 2.5px }
+#conversation #question :is(.question-back, .question-forward) { width: 36px; height: 40px; font-size: 26px }
+#conversation #question .question-peek { min-width: 36px; min-height: 40px; justify-content: center }
+/* The regular microphone must also be reachable before the first answer. */
+#conversation #question.bare .question-peek { display: flex }
+#conversation .question-text { font-size: 17px }
+#conversation #question .question-option { padding: 12px 14px; font-size: 16px; touch-action: manipulation }
+#conversation #question .question-discard { padding: 12px 6px; font-size: 14px }
+#conversation #question .question-send { padding: 12px 17px; font-size: 15px }
+/* The microphone sits on the right, within reach of the thumb. */
+#conversation .question-mic { order: 1 }
+#conversation .question-chip { padding-bottom: max(14px, env(safe-area-inset-bottom)) }
+#conversation .question-chip strong { padding: 10px 15px }
+.open-session.asking small { color: #ffc870 }
+#overlay { position: absolute; inset: 12px max(14px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 32px) max(14px, env(safe-area-inset-left)); pointer-events: none }
+dialog { margin: auto auto 0; width: min(100%, 640px); max-width: 100%; max-height: 78dvh;
+  background: #191c24; color: inherit; border: 0; border-radius: 24px 24px 0 0;
+  padding: 8px 20px max(24px, env(safe-area-inset-bottom)) }
+dialog[open] { display: flex; flex-direction: column; gap: 8px }
+dialog::backdrop { background: #03060ba8 }
+dialog h2 { font-size: 18px }
+#close { font-size: 24px; color: #bec4d7; width: 46px; padding: 0 }
+#sessions { overflow-y: auto; overscroll-behavior: contain }
+.session-row { display: grid; grid-template-columns: minmax(0,1fr) 46px 46px; align-items: center; border-radius: 14px; margin-block: 4px }
+.session-row.active { background: #29373f }
+.session-row button { background: transparent; font-weight: 450 }
+.session-row .close-session, .edit-session { padding: 0; font-size: 22px; color: #abb4c6 }
+.edit-session svg { display: block; margin: auto; width: 20px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linejoin: round }
+.active .edit-session, #sessions [aria-current=true] { color: #a4eff0 }
+.open-session, #new { width: 100%; text-align: left; padding: 14px; overflow-wrap: anywhere }
+.open-session { min-width: 0 }
+.open-session small { margin-top: 6px; color: #b7c5d1; font-size: 12px; --logo: 15px }
+.model-summary, .effort { display: flex; align-items: center; gap: 7px; min-width: 0 }
+.model-summary .effort { flex: none; color: #a4eff0; font-size: 12px }
+.modelName, .levelName, #editingTitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#editor, .modelPicker { min-height: 0; display: flex; flex-direction: column; gap: 12px }
+#editor { overflow-y: auto }
+.modelBrowser { flex: 1 }
+.modelTools input[type=search] { flex: 1 }
+.modelPicker .groupTitle { font-size: 13px; padding-block: 14px 9px }
+.modelPicker .modelGroup label { background: #1b202b }
+.modelPicker .modelGroup label:has(:checked) { background: #1d353c }
+#menu:has(#editor:not([hidden])) { max-height: 92dvh; padding-inline: 16px }
+#menu:has(#editor:not([hidden]) .modelTools:not([hidden])) { height: min(86dvh, 780px) }
+#editor { flex: 1 }
+#editor header div { flex: 1; min-width: 0 }
+#editingTitle { display: block }
+#detailTitle:not(:empty) + #editingTitle { display: none }
+#editor header button { color: #a4eff0 }
+#backModels { font-size: 30px; padding: 0; width: 44px }
+[role=alert] { color: #ffb1b1; font-size: 14px }
+[role=alert]:empty { display: none }
+input[type=search] { flex: none; background: #ffffff0c; padding-left: 16px }
+.modelPicker { flex: 1 0 0; min-height: 102px; --logo: 23px }
+.modelPicker [role=radiogroup] { position: relative; display: grid; gap: 6px; grid-template-columns: repeat(3,minmax(0,1fr)); flex: none }
+.modelPicker [role=radiogroup]:first-child { display: block; flex: 1; min-height: 102px; overflow-y: auto; background: #10131b; border-radius: 14px; padding: 0 6px 6px }
+.columnTitle { display: block; grid-column: 1/-1; text-transform: uppercase; color: #aab9ca; letter-spacing: 1px; font-size: 11px; font-weight: 650 }
+.modelPicker [role=radiogroup]:first-child .columnTitle { position: sticky; top: 0; background: #10131b; z-index: 1; padding: 10px }
+.modelPicker label { display: flex; position: relative; align-items: center; gap: 12px; padding: 9px 12px; min-height: 50px; border-radius: 10px; font-size: 15px; color: #eef1f7; touch-action: manipulation }
+.modelPicker label:has(:checked) { background: #27444c; color: #a4eff0 }
+.modelPicker label:has(:disabled) { opacity: .6 }
+.modelPicker label:has(:focus-visible) { outline: 2px solid #a4eff0; outline-offset: -2px }
+.modelPicker input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0 }
+.providerName { display: block; color: #abb4c6; font-size: 12px }
+.modelPicker [data-provider]:has(:checked)::after { content: "✓"; margin-left: auto }
+.modelPicker [role=radiogroup] + div label { background: #ffffff0b; justify-content: center; padding: 9px 2px }
+.modelPicker [role=radiogroup] + div label:has(:checked) { background: #27444c; box-shadow: inset 0 0 0 1px #78c7ca }
+#defaultPicker .modelPicker [role=radiogroup] + div { grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 4px }
+.modelPicker .effort { flex-direction: column; font-size: 12px; gap: 5px }
+.levelName { max-width: 100% }
+.emptyModels { display: block; padding: 12px; font-size: 14px; color: #abb4c6 }
+.modelPicker [role=radiogroup]:has(.noLevels) { display: none }
+@media (max-height: 660px) {
+  #preferences:has(#defaultTitle:not(:empty)), .modelPicker { gap: 6px }
+}
+.open-session { position: relative; padding-left: 32px }
+.open-session::before { position: absolute; left: 7px; top: calc(50% - 8px) }
+.open-session.unread > span { font-weight: 650 }
+#switcher.unread::after, .open-session.unread[aria-busy=false]::before {
+  content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #68aaff;
+}
+#switcher.unsent::after, .open-session.unsent[aria-busy=false]::before {
+  content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #ffc870;
+}
+.open-session:is(.unread, .unsent)[aria-busy=false]::before { left: 11px; top: calc(50% - 4px) }
+#title:empty, .open-session > span:empty { display: none }
+#new { color: #a4eff0; background: #a4eff011 }
+#conversation :is(#attach, #settings) { position: relative; flex: none; height: 48px; padding: 0 }
+/* Extend each touch target halfway into the gap without affecting flex layout. */
+:is(#attach, #settings)::before { content: ""; position: absolute; inset: 0 calc(var(--action-gap) / -2); border-radius: 50% }
+#attach svg, #settings svg { stroke: #bec4d7; stroke-linejoin: round; width: 22px }
+#conversation #attach .attachment-count { top: 3px; right: calc(var(--action-gap) / -2) }
+:is(#attach, #settings):active::before { background: #ffffff14 }
+#talk.starting { background: #e6c470 }
+#stop { color: #ffb1b1; background: #452531; flex: none; border-radius: 50%; min-height: 38px; width: 38px; padding: 0 }
+#position { position: absolute; right: calc(env(safe-area-inset-right) + 8px); bottom: calc(env(safe-area-inset-bottom) + 6px);
+  pointer-events: none; font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums;
+  color: #ccd3df; background: #101218ad; border-radius: 12px; padding: 2px 7px; user-select: none }
+#talk { position: absolute; pointer-events: auto; width: 66px; height: 66px; border-radius: 50%;
+  display: grid; place-items: center; box-shadow: 0 4px 18px #0006; bottom: 0; right: 0;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
+#talk svg { width: 30px; pointer-events: none }
+#talk.dragging { opacity: .8; background: #a4eff0 }
+#talk.live { background: #ff8585; box-shadow: 0 0 0 8px #ff858526 }
+body:not([data-hold=locked]) .send-icon, [data-hold=locked] .live svg:not(.send-icon) { display: none }
+[data-hold=discard] #conversation :is(#talk, .question-mic).live { background: #2a2f3c; color: #8b93a7; box-shadow: none }
+/* Where to slide the finger while recording. Above the question dialog, which has its own microphone. */
+.hold-target { position: fixed; z-index: 4; display: grid; place-items: center; width: 56px; height: 56px; min-height: 0; margin: -28px 0 0 -28px; padding: 0;
+  border: 1.5px dashed; border-radius: 50%; background: #1b1e28; pointer-events: none; transition: scale .12s, background .12s }
+body:not([data-hold]) .hold-target, [data-hold=locked] #lock { display: none }
+/* A short press or a swipe ends before they appear. */
+[data-hold] .hold-target { animation: hold-target .15s .15s both }
+@keyframes hold-target { from { opacity: 0 } }
+.hold-target svg { width: 25px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+#discard { color: #ffb1b1 }
+#lock { color: #a4eff0 }
+[data-hold=discard] #discard { background: #d9485a; color: #fff; border-color: transparent; scale: 1.25 }
+[data-hold=lock] #lock { background: #a4eff0; color: #07252d; border-color: transparent; scale: 1.25 }
+[data-hold=locked] #discard { background: #452531; border-color: transparent; pointer-events: auto }
+/* The chip would open the dialog over the microphone in use. */
+#conversation #question.live .question-chip { pointer-events: none }
+#conversation #question.live .question-hint { padding-right: 130px }
+.open-session.sending small { color: #c4adff }
+.open-session.unsent small, #new small { color: #ffc870 }
+.open-session.sending::after { content: ""; position: absolute; left: 32px; bottom: 6px; height: 2px; border-radius: 2px; width: calc((100% - 46px) * var(--sent)); background: #b79bff }
+#new small { float: right; font-weight: 400; line-height: 24px }
+/* A slim row of its own. The title bar has no room to spare next to a long title. */
+#uploadBar { display: flex; align-items: center; flex: none; height: 44px; padding: 0 4px 0 14px; background: #191c23; border-bottom: 1px solid #ffffff14 }
+body:not(.unsent) #uploadBar { display: none }
+/* The same row while the connection is down. An unsent recording matters more. */
+#linkBar { display: flex; align-items: center; flex: none; height: 44px; padding: 0 4px 0 14px; background: #191c23; border-bottom: 1px solid #ffffff14 }
+body:not(.offline) #linkBar, .unsent #linkBar { display: none }
+#linkNote { flex: 1; min-width: 0; font-size: 13px; color: #ffc870; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#linkFix { min-height: 44px; padding: 0 12px; background: transparent; font-size: 14px; font-weight: 600 }
+#linkFix:empty { display: none }
+#uploadNote { flex: 1; font-size: 13px }
+#upload { gap: 0 }
+#upload button { min-height: 44px; min-width: 44px; padding: 0 10px; background: transparent; font-size: 14px }
+#conversation #upload svg { width: 18px }
+:is(.unsent, .offline) #conversation #question:not(.collapsed) { top: 94px }
+footer { z-index: 2; text-align: center; font-size: 14px; padding: 8px 14px; pointer-events: none }
+body.in-chat footer { position: fixed; top: calc(max(32px, env(safe-area-inset-top)) + 56px); left: 50%;
+  transform: translateX(-50%); background: #101218ed; border-radius: 18px; width: max-content; max-width: 82% }
+footer:empty { display: none }
+body.low-hint[data-hold] footer { translate: 0 105px }
+body[data-hold=discard] footer { background: #452531; color: #ffb1b1 }
+body[data-hold=lock] footer { background: #17363b; color: #a4eff0 }
+body[data-hold=locked] footer { color: #f4f6ff; font-variant-numeric: tabular-nums }
+body[data-hold=locked] footer::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: #ff8585 }
+body.in-chat:is(.unsent, .offline) footer { margin-top: 44px }
+body.in-chat #retry { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%) }

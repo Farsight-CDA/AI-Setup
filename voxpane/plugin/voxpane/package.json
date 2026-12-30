@@ -1,0 +1,28 @@
+{
+  "name": "@farsight-cda/voxpane",
+  "version": "0.15.2",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "files": [
+    "index.ts",
+    "rpc.ts",
+    "voice.ts",
+    "response.ts",
+    "artifacts.ts",
+    "uploads.ts",
+    "updates.ts"
+  ],
+  "dependencies": {
+    "@opencode/client": "2.6.4",
+    "effect": "4.1.0"
+  },
+  "devDependencies": {
+    "@opencode/ai": "^2.6.4"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "^2.6.4"
+  }
+}

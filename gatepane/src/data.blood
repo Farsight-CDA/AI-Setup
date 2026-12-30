@@ -1,0 +1,187 @@
+/// JSON values: reading configuration files and picking fields out of requests.
+namespace gatepane.data
+
+/// Something in a file or a request that can't be used, in words.
+@derive(Eq, Show)
+pub struct Invalid {
+    pub message: str,
+}
+
+/// The first name an object uses twice, at any depth, as a path.
+pub fn repeated_name(v: std.json.Value) -> Option<str> {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                for j in 0..i {
+                    if keys[i] == keys[j] { return .Some(keys[i].clone()) }
+                }
+                if repeated_name(values[i]) is .Some(name) { return .Some("${keys[i]}.$name") }
+            }
+            .None
+        },
+        .List { items } => {
+            for i in 0..items.len() {
+                if repeated_name(items[i]) is .Some(name) { return .Some("[$i].$name") }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+/// Reads a request body as JSON that every program understands in the same way.
+pub fn parse_json(bytes: [u8]) -> std.json.Value fails { Invalid } {
+    if !std.bytes.is_valid_utf8(bytes) { fail Invalid { message: "The body isn't valid UTF-8." } }
+    let value = std.json.Value.parse_bytes(bytes) catch { _ => fail Invalid { message: "The body isn't valid JSON." } }
+    if repeated_name(value) is .Some(name) { fail Invalid { message: "The field $name is there twice." } }
+    value
+}
+
+priv fn yaml_node(doc: yaml.Doc, id: yaml.NodeId, depth: u64) -> std.json.Value fails { Invalid } {
+    if depth > 40 { fail Invalid { message: "It's nested too deeply." } }
+    match doc.kind(id) {
+        .Map => {
+            let out = std.json.object()
+            let names: Vec<str> = []
+            let cur = doc.first_child(id)
+            while cur is .Some(key) {
+                let name = doc.as_str(key) ?? ""
+                if names.contains(name) { fail Invalid { message: "$name is there twice." } }
+                names.push(name.clone())
+                let .Some(child) = doc.next_child(id, key) else { fail Invalid { message: "$name has no value." } }
+                out.push(name, yaml_node(doc, child, depth + 1)?)
+                cur = doc.next_child(id, child)
+            }
+            out.finish()
+        },
+        .Seq => {
+            let items: Vec<std.json.Value> = []
+            let cur = doc.first_child(id)
+            while cur is .Some(child) {
+                items.push(yaml_node(doc, child, depth + 1)?)
+                cur = doc.next_child(id, child)
+            }
+            list(move items)
+        },
+        .Scalar => {
+            if doc.is_null(id) { return std.json.Value.Null }
+            if doc.as_bool(id) is .Some(value) { return std.json.Value.Bool { value } }
+            if doc.as_i64(id) is .Some(value) { return std.json.Value.from_i64(value) }
+            if doc.as_f64(id) is .Some(value) { return std.json.Value.from_f64(value) }
+            std.json.Value.Str { value: doc.as_str(id) ?? "" }
+        },
+        .Alias => {
+            let .Some(target) = doc.resolve(id) else { fail Invalid { message: "An alias has no anchor." } }
+            yaml_node(doc, target, depth + 1)?
+        },
+        _ => fail Invalid { message: "There's more than one document." },
+    }
+}
+
+pub fn list(move items: Vec<std.json.Value>) -> std.json.Value {
+    std.json.Value.List { items: items.items }
+}
+
+pub fn text(value: str) -> std.json.Value { std.json.Value.Str { value: value.clone() } }
+
+pub fn read_yaml(path: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let source = std.sys.Fs.read_text(path) catch { _ => fail Invalid { message: "$path can't be read." } }
+    let doc = yaml.Doc.parse(source) catch { _ => fail Invalid { message: "$path isn't valid YAML." } }
+    let .Some(root) = doc.root_id() else { fail Invalid { message: "$path is empty." } }
+    yaml_node(doc, root, 0) catch { Invalid { message } => fail Invalid { message: "$path: $message" } }
+}
+
+pub fn field_text(v: std.json.Value, name: str) -> Option<str> {
+    if v.get_view(name) is .Some(found) { found.as_str() } else { .None }
+}
+
+pub fn need_text(v: std.json.Value, name: str, place: str) -> str fails { Invalid } {
+    let .Some(found) = field_text(v, name) else { fail Invalid { message: "$place needs the text $name." } }
+    found
+}
+
+/// The names of an object, or nothing for other values.
+pub fn names_of(v: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    if v is .Object { keys, .. } {
+        for key in keys.view_of() { names.push(key.clone()) }
+    }
+    names
+}
+
+/// Refuses names outside `known`, so that a typo in a rule is noticed.
+pub fn only(v: std.json.Value, known: Vec<str>, place: str) fails { Invalid } {
+    if !v.is_object() { fail Invalid { message: "$place has to be a map." } }
+    for name in names_of(v) {
+        if !known.contains(name) { fail Invalid { message: "$place has the unknown setting $name." } }
+    }
+}
+
+/// The value at a path such as `address.name` or `lineItems.length`.
+pub fn at_path(v: std.json.Value, path: str) -> Option<std.json.Value> {
+    let cur = v.clone()
+    for part in path.split(".") {
+        if part == "length" && cur.is_array() {
+            cur = std.json.Value.from_u64(cur.len())
+            continue
+        }
+        let next: Option<std.json.Value> = if cur.get_view(part) is .Some(found) { .Some(found.to_owned()) } else { .None }
+        let .Some(found) = next else { return .None }
+        cur = found
+    }
+    .Some(cur)
+}
+
+/// Whether some part of `path` is only there in another upper or lower case spelling.
+pub fn misspelled(v: std.json.Value, path: str) -> bool {
+    let cur = v.clone()
+    for part in path.split(".") {
+        for name in names_of(cur) {
+            if name != part && std.text.eq_ignore_ascii_case(name, part) { return true }
+        }
+        let next: Option<std.json.Value> = if cur.get_view(part) is .Some(found) { .Some(found.to_owned()) } else { .None }
+        let .Some(found) = next else { return false }
+        cur = found
+    }
+    false
+}
+
+/// A value as short text for people.
+pub fn show(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone(),
+        .Number { value } => value.text.clone(),
+        .Bool { value } => if value { "true" } else { "false" },
+        .Null => "null",
+        _ => v.encode(),
+    }
+}
+
+priv fn empty() -> std.json.Value { std.json.object().finish() }
+
+pub fn map_at(v: std.json.Value, name: str) -> std.json.Value {
+    if v.get_view(name) is .Some(found) {
+        if found.is_null() { empty() } else { found.to_owned() }
+    } else {
+        empty()
+    }
+}
+
+pub fn text_or(v: std.json.Value, name: str, fallback: str) -> str { field_text(v, name) ?? fallback.clone() }
+
+pub fn texts_at(v: std.json.Value, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(name) is .Some(found) {
+        if found is .List { items } {
+            for item in items.view_of() { out.push(show(item)) }
+        } else if !found.is_null() {
+            out.push(show(found))
+        }
+    }
+    out
+}
+
+pub fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail Invalid { message: "$path can't be read." } }
+    parse_json(bytes.view_of()) catch { Invalid { message } => fail Invalid { message: "$path: $message" } }
+}

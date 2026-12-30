@@ -1,0 +1,289 @@
+/// Reads addresses, forms and uploads in the one way that every program agrees on.
+namespace gatepane.body
+
+pub struct Target {
+    /// The path's segments, decoded. A slash at the end doesn't count.
+    pub parts: Vec<str>,
+    /// An object of texts.
+    pub query: std.json.Value,
+}
+
+/// One field of an upload.
+pub struct Part {
+    pub name: str,
+    pub filename: Option<str>,
+    pub content_type: str,
+    pub data: std.bytes.Bytes,
+}
+
+priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
+
+priv fn decode(text: str, form: bool) -> str fails { gatepane.data.Invalid } {
+    let raw = if form { try std.enc.percent_decode_form_bytes(std.bytes.of_str(text)) } else { try std.enc.percent_decode_bytes(std.bytes.of_str(text)) }
+    let .Ok(bytes) = raw else { fail bad("A % in the address isn't followed by two hex digits.") }
+    for b in bytes {
+        if b < 32 || b == 127 { fail bad("The request contains an encoded control character.") }
+    }
+    std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail bad("The address isn't valid UTF-8.") }
+}
+
+/// One part of an address to Gatepane itself, where names may contain anything.
+pub fn decode_part(text: str) -> Option<str> {
+    let bytes = std.enc.percent_decode_bytes(std.bytes.of_str(text)) catch { _ => return .None }
+    .Some(std.text.from_utf8_slice(bytes.view_of()) catch { _ => return .None })
+}
+
+/// Text that would change its meaning if somebody decoded it a second time.
+priv fn decodes_again(text: str) -> bool {
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() {
+        if bytes[i] == '%' && i + 2 < bytes.len() {
+            if std.enc.hex_nibble(bytes[i + 1]) is .Some(_) && std.enc.hex_nibble(bytes[i + 2]) is .Some(_) { return true }
+        }
+    }
+    false
+}
+
+/// Reads `a=1&b=2` into an object of texts.
+pub fn parse_form(text: str) -> std.json.Value fails { gatepane.data.Invalid } {
+    let out = std.json.object()
+    if text.is_empty() { return out.finish() }
+    if text.contains(";") { fail bad("A ; in the parameters has to be encoded as %3B.") }
+    let names: Vec<str> = []
+    for pair in text.split("&") {
+        if pair.is_empty() { fail bad("There's an empty parameter.") }
+        let at = pair.find("=") ?? pair.len()
+        let name = decode(pair[0..at].clone(), true)?
+        let value = if at < pair.len() { decode_value(pair[at + 1..pair.len()].clone())? } else { "" }
+        if name.is_empty() { fail bad("There's a parameter without a name.") }
+        for other in names {
+            if gatepane.wire.same(other, name) { fail bad("The parameter $name is there twice.") }
+        }
+        if gatepane.wire.same(name, "_method") { fail bad("The parameter _method could change the method.") }
+        names.push(name.clone())
+        out.push(name, gatepane.data.text(value))
+    }
+    out.finish()
+}
+
+/// Values may contain line breaks and tabs, but no other control characters.
+priv fn decode_value(text: str) -> str fails { gatepane.data.Invalid } {
+    let bytes = std.enc.percent_decode_form_bytes(std.bytes.of_str(text)) catch { _ => fail bad("A % in the parameters isn't followed by two hex digits.") }
+    for b in bytes {
+        if (b < 32 && b != 9 && b != 10 && b != 13) || b == 127 { fail bad("The request contains an encoded control character.") }
+    }
+    std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail bad("The parameters aren't valid UTF-8.") }
+}
+
+/// Splits `/path?query`. Refuses everything a server might resolve to another path.
+pub fn parse_target(target: str) -> Target fails { gatepane.data.Invalid } {
+    if !target.starts_with("/") { fail bad("The path has to start with /.") }
+    if target.contains("#") { fail bad("The address contains a #.") }
+    if target.contains("\\") { fail bad("The path contains a backslash.") }
+    let at = target.find("?") ?? target.len()
+    let path = target[0..at].clone()
+    let query = if at < target.len() { target[at + 1..target.len()].clone() } else { "" }
+    if path.contains(";") { fail bad("The path contains a ;.") }
+    let raw = path[1..path.len()].clone().split("/")
+    let parts: Vec<str> = []
+    for i in 0..raw.len() {
+        if raw[i].is_empty() {
+            if i + 1 == raw.len() { continue }
+            fail bad("The path contains //.")
+        }
+        let part = decode(raw[i], false)?
+        if part == "." || part == ".." { fail bad("The path contains \"$part\".") }
+        if part.contains("/") || part.contains("\\") { fail bad("The path contains an encoded slash.") }
+        if part.contains(";") { fail bad("The path contains a ;.") }
+        if decodes_again(part) { fail bad("The path is encoded twice.") }
+        parts.push(part)
+    }
+    Target { parts, query: parse_form(query)? }
+}
+
+/// The type without its parameters, in lower case.
+pub fn media_type(header: str) -> str {
+    let end = header.find(";") ?? header.len()
+    gatepane.wire.lower(std.text.trim(header[0..end]))
+}
+
+pub fn is_json(header: str) -> bool {
+    let kind = media_type(header)
+    if kind != "application/json" && !(kind.starts_with("application/") && kind.ends_with("+json")) { return false }
+    let at = header.find(";") ?? header.len()
+    if at == header.len() { return true }
+    let rest = gatepane.wire.lower(std.text.trim(header[at + 1..header.len()]).replace("\"", ""))
+    rest.is_empty() || rest == "charset=utf-8" || rest == "charset=utf8" || !rest.contains("charset")
+}
+
+/// Whether the first character is one that JSON or XML starts with, but no form that a program writes.
+pub fn looks_like_json(data: [u8]) -> bool {
+    for b in data {
+        if b == ' ' || b == 9 || b == 10 || b == 13 { continue }
+        return b == '{' || b == '[' || b == '"' || b == '<' || b >= 128
+    }
+    false
+}
+
+/// Reads `name="value"` at the start of `text` and gives the value and what follows.
+priv fn quoted(text: str, name: str) -> (str, str) fails { gatepane.data.Invalid } {
+    let lead = "$name=\""
+    if !text.starts_with(lead) { fail bad("The upload has an unusual Content-Disposition.") }
+    let rest = text[lead.len()..text.len()].clone()
+    let end = rest.find("\"") ?? rest.len()
+    if end == rest.len() { fail bad("The upload has an unusual Content-Disposition.") }
+    let value = rest[0..end].clone()
+    if value.contains("\\") { fail bad("The upload has a backslash in a name.") }
+    (value, rest[end + 1..rest.len()].clone())
+}
+
+priv fn boundary_of(header: str) -> str fails { gatepane.data.Invalid } {
+    let at = header.find(";") ?? header.len()
+    if at == header.len() { fail bad("The upload has no boundary.") }
+    let rest = std.text.trim(header[at + 1..header.len()])
+    if rest.contains(";") || !gatepane.wire.lower(rest).starts_with("boundary=") { fail bad("The upload has an unusual Content-Type.") }
+    let value = std.text.trim(rest[9..rest.len()])
+    if value.len() > 2 && value.starts_with("\"") && value.ends_with("\"") { value = value[1..value.len() - 1].clone() }
+    if value.is_empty() || value.len() > 70 { fail bad("The upload has an unusual boundary.") }
+    for b in std.bytes.of_str(value) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == 39
+            || b == '+' || b == '.' || b == '=' || b == ':' || b == '/'
+        if !ok { fail bad("The upload has an unusual boundary.") }
+    }
+    value
+}
+
+/// Whether two JSON values mean the same, whatever the order of an object's fields.
+priv fn same_value(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Object { keys, values }, .Object { keys: others, .. }) => {
+            if keys.len() != others.len() { return false }
+            for i in 0..keys.len() {
+                let .Some(other) = b.get_view(keys[i]) else { return false }
+                if !same_value(values[i], other) { return false }
+            }
+            true
+        },
+        (.List { items: first }, .List { items: second }) => {
+            if first.len() != second.len() { return false }
+            for i in 0..first.len() { if !same_value(first[i], second[i]) { return false } }
+            true
+        },
+        (.Number { value: first }, .Number { value: second }) => {
+            if first.text == second.text { return true }
+            // 49 and 49.0. Larger numbers would be rounded.
+            let x = std.num.parse_f64(first.text) ?? 0.0
+            let y = std.num.parse_f64(second.text) ?? 1.0
+            x == y && x < 9e15 && x > -9e15
+        },
+        _ => a.encode() == b.encode(),
+    }
+}
+
+/// Whether two bodies say the same. JSON may be written in another way, e.g. first by a program and then by hand, and the
+/// boundary of an upload may differ, because programs make it up each time.
+pub fn same_body(header_a: str, a: [u8], header_b: str, b: [u8]) -> bool {
+    if media_type(header_a) != media_type(header_b) { return false }
+    if is_json(header_a) && is_json(header_b) {
+        let first = gatepane.data.parse_json(a) catch { _ => return std.bytes.eq(a, b) }
+        let second = gatepane.data.parse_json(b) catch { _ => return false }
+        return same_value(first, second)
+    }
+    if a.len != b.len { return false }
+    if media_type(header_a) != "multipart/form-data" { return std.bytes.eq(a, b) }
+    let first = std.bytes.of_str(boundary_of(header_a) catch { _ => return false })
+    let second = std.bytes.of_str(boundary_of(header_b) catch { _ => return false })
+    if first.len() != second.len() { return false }
+    let at: u64 = 0
+    while at < a.len {
+        if std.bytes.starts_with(a[at..a.len], first) && std.bytes.starts_with(b[at..b.len], second) {
+            at += first.len()
+        } else if a[at] == b[at] {
+            at += 1
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// Splits a `multipart/form-data` body. Only the usual form of it is accepted.
+pub fn parse_upload(header: str, data: [u8]) -> Vec<Part> fails { gatepane.data.Invalid } {
+    let boundary = boundary_of(header)?
+    let first = std.bytes.of_str("--$boundary\r\n")
+    let between = std.bytes.of_str("\r\n--$boundary")
+    if !std.bytes.starts_with(data, first) { fail bad("The upload doesn't start with its boundary.") }
+    let parts: Vec<Part> = []
+    let at = first.len()
+    while true {
+        let head_end = std.bytes.find(data, at, data.len, b"\r\n\r\n")
+        if head_end == data.len || head_end - at > 4_096 { fail bad("The upload is incomplete.") }
+        let head = std.text.from_utf8_slice(data[at..head_end]) catch { _ => fail bad("The upload has a name that isn't UTF-8.") }
+        let start = head_end + 4
+        let end = std.bytes.find(data, start, data.len, between)
+        if end == data.len { fail bad("The upload is incomplete.") }
+        let part = read_part(head, data[start..end])?
+        for other in parts {
+            if gatepane.wire.same(other.name, part.name) { fail bad("The upload has the field ${part.name} twice.") }
+        }
+        parts.push(part)
+        let next = end + between.len()
+        if std.bytes.eq(data[next..data.len], b"--\r\n") || std.bytes.eq(data[next..data.len], b"--") { break }
+        if next + 2 > data.len || !std.bytes.eq(data[next..next + 2], b"\r\n") { fail bad("The upload is incomplete.") }
+        at = next + 2
+    }
+    parts
+}
+
+priv fn read_part(head: str, data: [u8]) -> Part fails { gatepane.data.Invalid } {
+    let name = ""
+    let filename: Option<str> = .None
+    let content_type = ""
+    let seen: Vec<str> = []
+    for line in head.split("\r\n") {
+        for b in std.bytes.of_str(line) {
+            if b < 32 || b == 127 { fail bad("The upload has a control character in a header.") }
+        }
+        let colon = line.find(":") ?? 0
+        let key = gatepane.wire.lower(line[0..colon].clone())
+        let value = std.text.trim(line[std.num.min(colon + 1, line.len())..line.len()])
+        if seen.contains(key) { fail bad("The upload has a header twice.") }
+        seen.push(key.clone())
+        if key == "content-disposition" {
+            if !value.starts_with("form-data; ") { fail bad("The upload has an unusual Content-Disposition.") }
+            let (found, rest) = quoted(value[11..value.len()].clone(), "name")?
+            name = found
+            if !rest.is_empty() {
+                if !rest.starts_with("; ") { fail bad("The upload has an unusual Content-Disposition.") }
+                let (file, end) = quoted(rest[2..rest.len()].clone(), "filename")?
+                if !end.is_empty() { fail bad("The upload has an unusual Content-Disposition.") }
+                filename = .Some(file)
+            }
+        } else if key == "content-type" {
+            content_type = value
+        } else if key != "content-length" {
+            fail bad("The upload has the unusual header $key.")
+        }
+    }
+    if name.is_empty() { fail bad("The upload has a field without a name.") }
+    let copy = std.bytes.Bytes.new()
+    copy.push_bytes(data)
+    Part { name, filename, content_type, data: copy }
+}
+
+/// What rules see of an upload: texts, and name, type and size of files.
+pub fn upload_value(parts: Vec<Part>) -> std.json.Value {
+    let out = std.json.object()
+    for part in parts {
+        if part.filename is .Some(name) {
+            let file = std.json.object()
+            file.push("name", gatepane.data.text(name))
+            file.push("content_type", gatepane.data.text(part.content_type))
+            file.push("size", std.json.Value.from_u64(part.data.len()))
+            out.push(part.name, file.finish())
+        } else {
+            out.push(part.name, gatepane.data.text(std.text.from_utf8_lossy(part.data.view_of())))
+        }
+    }
+    out.finish()
+}

@@ -1,0 +1,14 @@
+{
+  "services": [
+    {
+      "package": "lexware", "key": "Lexware API",
+      "actions": {
+        "articles.view": "allow", "bookkeeping.view": "allow", "contacts.view": "allow", "documents.view": "allow",
+        "settings.view": "allow", "documents.draft": "allow",
+        "articles.edit": "approval", "bookkeeping.edit": "approval", "contacts.edit": "approval",
+        "credit_notes.finalize": "approval", "documents.finalize": "approval", "invoices.finalize": "approval",
+        "receipts.upload": "approval"
+      }
+    }
+  ]
+}

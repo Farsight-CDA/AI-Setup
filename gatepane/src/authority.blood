@@ -1,0 +1,57 @@
+/// The certificate authority that the AI's programs trust, and the certificates that they see.
+/// It's always created outside, so that everything that should trust it can get it before Gatepane runs.
+namespace gatepane.authority
+
+priv const DAY: i64 = 86_400_000_000_000
+
+pub struct Authority {
+    der: Vec<u8>,
+    key: [u8; 32],
+}
+
+priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
+
+/// Random bytes that are valid as a P-256 key, except with a chance of about 2^-32, which the
+/// certificate functions refuse.
+priv fn random32() -> [u8; 32] needs { std.sys.Random } fails { gatepane.data.Invalid } {
+    let raw = std.sys.Random.bytes(32) catch { _ => fail bad("There's no randomness.") }
+    tls.array32(raw.view_of())
+}
+
+priv fn serial() -> [u8; 16] needs { std.sys.Random } fails { gatepane.data.Invalid } {
+    let raw = random32()?
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16 { out[i] = raw[i] }
+    out[0] = (out[0] & 0x3f) | 0x40
+    out
+}
+
+priv fn validity(days: i64) -> tls.CertValidity needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    let start = now - now % 1_000_000_000 - DAY
+    tls.CertValidity { not_before: std.time.Timestamp { ns: start }, not_after: std.time.Timestamp { ns: start + days * DAY } }
+}
+
+/// Loads the certificate and its key, both as PEM.
+pub fn open(certificate: str, key: str) -> Authority needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let text = std.sys.Fs.read(certificate) catch { _ => fail bad("$certificate can't be read.") }
+    let secret = std.sys.Fs.read(key) catch { _ => fail bad("$key can't be read.") }
+    let chain = tls.cfg_chain_pem(text.view_of()) catch { _ => fail bad("$certificate has to be a certificate as PEM.") }
+    let pair = tls.ServerKey.from_pem(secret.view_of()) catch { _ => fail bad("$key has to be a key as PEM, without a password.") }
+    let scalar = pair.into_p256_secret() catch { _ => fail bad("$key has to be a P-256 key.") }
+    let own = scalar.expose()
+    scalar.wipe()
+    Authority { der: chain[0].clone(), key: own }
+}
+
+/// A certificate for `host` and its key, both as PEM. They only live in memory.
+pub fn issue(a: Authority, host: str) -> (Vec<u8>, Vec<u8>) needs { std.sys.Random, std.sys.Clock } fails { gatepane.data.Invalid } {
+    let key = random32()?
+    let der = tls.cert_leaf_p256(host, validity(397), a.der.view_of(), a.key, key, serial()?) catch {
+        tls.CertWriteError.CaKeyMismatch => fail bad("The key in ca doesn't belong to its certificate."),
+        tls.CertWriteError.BadCa { .. } => fail bad("The certificate in ca can't issue others. It needs CA:TRUE and keyCertSign."),
+        _ => fail bad("There can't be a certificate for $host."),
+    }
+    let pem = tls.p256_pkcs8_pem(key) catch { _ => fail bad("There can't be a certificate for $host.") }
+    (tls.cert_pem(der.view_of()), pem)
+}

@@ -1,0 +1,7 @@
+type: object
+additionalProperties: false
+required: [file, type]
+properties:
+  file: true
+  type:
+    const: voucher

@@ -1,0 +1,10 @@
+text: Upload receipts for bookkeeping
+details: "PDFs, pictures and e-invoices. New ones wait in Lexware to be checked by you, or they are added to an existing voucher."
+summary: "Upload the receipt {body.file.name} ({body.file.size} bytes)"
+routes:
+  - route: POST /v1/files
+    query: none
+    body: receipts.upload.file.schema.yaml
+  - route: POST /v1/vouchers/{id}/files
+    query: none
+    body: receipts.upload.to_voucher.schema.yaml

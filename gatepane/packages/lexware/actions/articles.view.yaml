@@ -1,0 +1,7 @@
+text: View articles
+details: "Your products and services with their prices."
+routes:
+  - route: GET /v1/articles
+    query: any
+  - route: GET /v1/articles/{id}
+    query: any

@@ -1,0 +1,88 @@
+:is(.modelPicker label, .model-summary)[data-provider]::before {
+  content: "";
+  width: var(--logo, 18px);
+  height: var(--logo, 18px);
+  background: url("providers/generic.svg") center / contain no-repeat;
+  flex: none;
+}
+:is(.modelPicker label, .model-summary)[data-provider="opencode"]::before { background-image: url("providers/opencode.svg") }
+:is(.modelPicker label, .model-summary)[data-provider="opencode-go"]::before { background-image: url("providers/opencode-go.svg") }
+:is(.modelPicker label, .model-summary)[data-provider="openai"]::before {
+  background-image: url("providers/openai.svg");
+  transform: scale(2);
+}
+:is(.modelPicker label, .model-summary):is([data-provider="claude-agent"], [data-provider="anthropic"])::before {
+  background-image: url("providers/claude.svg");
+}
+:is(.modelPicker label, .model-summary)[data-provider="antigravity-acp"]::before {
+  background-image: url("providers/antigravity.png");
+  transform: scale(1.44);
+}
+.bars, .automatic {
+  display: inline-flex;
+  flex: none;
+  align-items: end;
+  gap: 2px;
+  width: 16px;
+  height: 13px;
+}
+.bars i { width: 2.5px; background: currentColor; border-radius: 1px }
+.automatic { width: 13px; margin-right: 3px; border: 1.5px dashed; border-radius: 50% }
+.modelBrowser, .modelCards { display: flex; flex-direction: column; gap: 10px; min-height: 0 }
+.modelCard.model-summary {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid var(--line, #303746);
+  border-radius: 12px;
+  background: #222731;
+  color: #eef1f7;
+  --logo: 23px;
+}
+.modelCard:hover { background: #29354a }
+.cardText { display: grid; flex: 1; min-width: 0; gap: 2px; font-size: 14px; font-weight: 600 }
+.cardRole { display: block; color: #acb7cd; font-size: 12px; font-weight: 400 }
+.cardLevel { color: var(--accent, #a4eff0); font-size: 12px; font-weight: 400 }
+.cardArrow { font-size: 20px; color: #acb7cd }
+.modelTools { display: flex; align-items: center; gap: 8px }
+.modelTools button { background: transparent; padding: 4px; color: var(--accent, #a4eff0); text-align: left }
+.modelTools input { min-width: 0; flex: 1 }
+.groupTitle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 6px 8px;
+  color: #c1ccdc;
+  font-size: 12px;
+  font-weight: 600;
+}
+.nativeAudio .groupTitle { color: var(--accent, #a4eff0) }
+.groupTitle::before {
+  content: "";
+  flex: none;
+  width: 15px;
+  height: 15px;
+  background: url("microphone.svg") center / contain no-repeat;
+}
+.textOnly .groupTitle::before { background-image: url("message.svg") }
+.modelGroup:not([hidden]) + .modelGroup { border-top: 1px solid #353c4b; margin-top: 8px }
+.emptyModels { display: block; padding: 12px; color: #acb7cd }
+
+/* Recent models on the desktop and Android start screens. */
+.startTitle { display: block; margin-bottom: 10px; color: #abb4c6; font-size: 13px }
+.startModel { margin-bottom: 8px; border-radius: 12px; background: #1b202b }
+.startModel:has(:checked) { background: #27444c }
+.startModel label { display: flex; align-items: center; position: relative; gap: 12px; padding: 9px 12px; min-height: 56px; margin: 0; border-radius: 12px; color: #eef1f7; line-height: 1.3; touch-action: manipulation; --logo: 22px }
+.startModel label:has(:focus-visible) { outline: 2px solid #a4eff0; outline-offset: -2px }
+.startModel input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer }
+.startText { flex: 1; min-width: 0; font-size: 15px; font-weight: 600 }
+.startText .modelName { display: block }
+.startModel :checked + .startText .modelName { color: #a4eff0 }
+.audioKind, .textKind { display: flex; align-items: center; gap: 5px; margin-top: 2px; color: #a4eff0; font-size: 12px; font-weight: 400 }
+.textKind { color: #b7c5d1 }
+:is(.audioKind, .textKind)::before { content: ""; flex: none; width: 14px; height: 14px; background: url("microphone.svg") center / contain no-repeat }
+.textKind::before { background-image: url("message.svg") }
+.startModel .effort { flex: none; color: #a4eff0; font-size: 12px }
+.startModel label:not(:has(:checked)) .effort { color: #abb4c6 }

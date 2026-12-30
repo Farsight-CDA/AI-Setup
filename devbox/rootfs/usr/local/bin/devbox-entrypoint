@@ -1,0 +1,65 @@
+#!/bin/sh
+# Starts the devbox: Docker and OpenCode's server in the background, sshd in the foreground.
+set -eu
+
+# The SSH host key lives in a volume, so clients keep trusting the devbox across rebuilds.
+if [ ! -f /etc/ssh/host_keys/ssh_host_ed25519_key ]; then
+    ssh-keygen -q -t ed25519 -N '' -C devbox -f /etc/ssh/host_keys/ssh_host_ed25519_key
+fi
+
+# There's no systemd here, and pam_systemd would reset the HOME that each SSH key sets. Programs that a company adds can bring
+# it along, so it's turned off here instead of in the image.
+pam-auth-update --disable systemd
+
+# Gatepane answers in place of some services (https://gatepane.internal/services), with certificates of its own authority.
+update-ca-certificates > /dev/null
+
+# Homes are volumes: root's for OpenCode, and the owner's, created by the role. Seed the shell defaults once.
+for home in /root /home/*; do
+    [ -d "$home" ] || continue
+    for file in bashrc profile; do
+        [ -e "$home/.$file" ] || cp "/usr/share/base-files/dot.$file" "$home/.$file"
+    done
+done
+
+# OpenCode's Antigravity plugin drops OpenCode's system prompt, and with it the instructions and the list of skills, so
+# Antigravity has to load the image's instructions and skills itself. It reads them from root's home, but only one file with
+# instructions.
+mkdir -p /root/.gemini/config
+ln -sfn /etc/devbox/antigravity/skills.json /root/.gemini/config/skills.json
+rm -f /root/.gemini/config/AGENTS.md
+cat /etc/opencode/instructions/*.md > /root/.gemini/config/AGENTS.md
+
+# Antigravity runs commands without asking and without a sandbox of its own, because the devbox is one already.
+settings=/root/.gemini/antigravity-cli/settings.json
+mkdir -p "$(dirname "$settings")"
+[ -e "$settings" ] || echo '{ "toolPermission": "always-proceed" }' > "$settings"
+
+# SSH sessions get these through PAM; OpenCode needs them too.
+set -a
+# shellcheck source=/dev/null
+. /etc/environment
+set +a
+
+# There's no systemd, so dockerd runs here and starts its own containerd.
+(
+    while true; do
+        dockerd || true
+        sleep 5
+    done
+) &
+
+# OpenCode listens on all interfaces so Caddy can reach it. Clients such as `opencode` and `opencode pair` find this
+# server through its registration in /root. The loop starts it again after `opencode service set password`, which signs out
+# every paired device.
+(
+    cd /workspace
+    opencode service set hostname 0.0.0.0
+    while true; do
+        opencode serve --service || true
+        sleep 5
+    done
+) &
+
+mkdir -p /run/sshd
+exec /usr/sbin/sshd -D -e

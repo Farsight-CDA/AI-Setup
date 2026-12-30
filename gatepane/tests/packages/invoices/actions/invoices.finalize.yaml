@@ -1,0 +1,6 @@
+text: Create and finalize invoices
+summary: "Create and finalize an invoice for {body.address.name}, {body.totalNetAmount} EUR net"
+routes:
+  - route: POST /v1/invoices?finalize=true
+    query: none
+    body: invoices.finalize.schema.yaml

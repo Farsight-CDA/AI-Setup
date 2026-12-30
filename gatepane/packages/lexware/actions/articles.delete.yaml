@@ -1,0 +1,7 @@
+text: Delete articles
+details: "Removes a product or service from your list."
+summary: "Delete the article {path.id}"
+routes:
+  - route: DELETE /v1/articles/{id}
+    query: none
+    body: none

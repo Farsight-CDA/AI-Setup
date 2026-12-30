@@ -1,0 +1,100 @@
+/// Numbers for Prometheus. They never contain keys or addresses of the AI's machines.
+namespace gatepane.metrics
+
+pub struct Count {
+    /// The labels, ready to be written.
+    pub labels: str,
+    pub value: u64,
+}
+
+/// Counted since the start. It's part of the store, so it's under the same lock.
+pub struct Counts {
+    priv requests: Vec<Count>,
+    priv approvals: Vec<Count>,
+    /// The AI's connections now, and how many are possible.
+    pub connections: u64,
+    pub limit: u64,
+}
+
+pub fn Counts.new() -> Counts { Counts { requests: [], approvals: [], connections: 0, limit: 0 } }
+
+priv fn quoted(value: str) -> str { "\"${value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" }
+
+priv fn add(mut counts: Vec<Count>, labels: str) {
+    for i in 0..counts.len() {
+        if counts[i].labels == labels {
+            counts[i].value += 1
+            return
+        }
+    }
+    counts.push(Count { labels: labels.clone(), value: 1 })
+}
+
+/// Notes that a request needing approval got to `state`.
+pub fn Counts.approval(mut c: Counts, service: str, action: str, state: str) {
+    add(mut c.approvals, "service=${quoted(service)},action=${quoted(action)},state=${quoted(state)}")
+}
+
+/// Logs and counts one request of the AI. `decision` is `result` or `result:action`.
+pub fn log(shelf: std.sync.Mutex<gatepane.store.Store>, who: str, target: str, method: str, path: str, decision: str, status: u64)
+    needs { std.sys.Stdio, std.sys.Clock }
+{
+    gatepane.app.log(who, target, method, path, decision, status)
+    let at = decision.find(":") ?? decision.len()
+    let action = if at < decision.len() { decision[at + 1..decision.len()].clone() } else { "" }
+    let labels = "service=${quoted(target)},action=${quoted(action)},result=${quoted(decision[0..at].clone())},status=\"$status\""
+    shelf.with { mut s => add(mut s.counts.requests, labels) }
+}
+
+priv fn write(mut out: str, name: str, kind: str, help: str, counts: Vec<Count>) {
+    out.push("# HELP $name $help\n# TYPE $name $kind\n")
+    for c in counts {
+        let labels = if c.labels.is_empty() { "" } else { "{${c.labels}}" }
+        out.push("$name$labels ${c.value}\n")
+    }
+}
+
+priv fn single(value: u64) -> Vec<Count> { [Count { labels: "", value }] }
+
+priv fn render(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>) -> str needs { std.sys.Clock } {
+    let keep = app.config.keep_seconds
+    let (entries, _) = gatepane.store.changed(shelf, 0, keep)
+    shelf.with { mut s =>
+        let waiting: Vec<Count> = []
+        let keys: Vec<Count> = []
+        for service in s.live.services {
+            let n: u64 = 0
+            for e in entries { if e.service == service.id && e.state is .Waiting { n += 1 } }
+            waiting.push(Count { labels: "service=${quoted(service.id)}", value: n })
+            keys.push(Count { labels: "service=${quoted(service.id)}", value: if app.config.key_named(service.key) is .Some(_) { 1 } else { 0 } })
+        }
+        let out = ""
+        write(mut out, "gatepane_requests_total", "counter", "Requests of the AI. Without a service, they were for a host that is none.", s.counts.requests)
+        write(mut out, "gatepane_approvals_total", "counter", "Requests that needed approval, by each state they got to.", s.counts.approvals)
+        write(mut out, "gatepane_approvals_waiting", "gauge", "Requests that wait for a decision now.", waiting)
+        write(mut out, "gatepane_service_has_key", "gauge", "1 if there is a key for the service.", keys)
+        write(mut out, "gatepane_connections", "gauge", "Open connections of the AI's programs.", single(s.counts.connections))
+        write(mut out, "gatepane_connections_limit", "gauge", "How many of them are possible at once.", single(s.counts.limit))
+        write(mut out, "process_start_time_seconds", "gauge", "When Gatepane started. A restart drops all waiting requests.", single((app.started.ns / 1_000_000_000).to_u64()))
+        out
+    }
+}
+
+/// Answers one request. This port has nothing but `GET /metrics`.
+pub fn serve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, move c: gatepane.conn.Conn)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    if (try gatepane.wire.read_request(mut c, gatepane.app.from_now(gatepane.app.HANDSHAKE))) is .Ok(req) {
+        let own = if req.target == "/metrics" && req.method == "GET" {
+            let found = gatepane.app.own_json(200, "")
+            found.content_type = "text/plain; version=0.0.4; charset=utf-8"
+            found.body = std.bytes.Bytes.new()
+            found.body.push_str(render(app, shelf))
+            found
+        } else {
+            gatepane.app.own_error(404, "not_found", "There is only GET /metrics here.")
+        }
+        let _ = gatepane.app.send_own(mut c, own, req.method, true)
+    }
+    c.close()
+}

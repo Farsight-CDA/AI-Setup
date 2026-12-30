@@ -1,0 +1,400 @@
+/// HTTP/1.1 on a `Conn`: strict reading of heads and bodies, and writing them again.
+///
+/// Whatever two programs could read differently is refused, so that the service never sees another
+/// request than the one that was checked.
+namespace gatepane.wire
+
+priv const MAX_HEAD: u64 = 65_536
+priv const MAX_HEADERS: u64 = 200
+priv const CRLF: [u8; 2] = b"\r\n"
+
+@derive(Eq, Show)
+pub enum Problem {
+    /// The other side hung up between two messages.
+    Closed,
+    Timeout,
+    Broken,
+    /// It isn't valid HTTP, or could be read in two ways.
+    Bad(str),
+}
+
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct Request {
+    pub method: str,
+    pub target: str,
+    /// Whether the client speaks HTTP/1.1 rather than 1.0.
+    pub modern: bool,
+    pub headers: Vec<Header>,
+    pub framing: Framing,
+}
+
+pub struct Reply {
+    pub status: u64,
+    pub headers: Vec<Header>,
+    pub framing: Framing,
+}
+
+/// How the end of a body is known.
+@derive(Copy, Eq, Show)
+pub enum Framing {
+    None,
+    Length { bytes: u64 },
+    Chunked,
+    UntilClose,
+}
+
+/// Where a body reader is.
+pub struct Body {
+    priv framing: Framing,
+    /// Bytes left of the body, or of the current chunk.
+    priv left: u64,
+    priv started: bool,
+    pub done: bool,
+}
+
+pub fn problem_of(fault: gatepane.conn.Fault) -> Problem {
+    match fault {
+        .Timeout => .Timeout,
+        _ => .Broken,
+    }
+}
+
+pub fn lower(text: str) -> str { std.text.ascii_lower_str(text) }
+
+pub fn same(a: str, b: str) -> bool { std.text.eq_ignore_ascii_case(a, b) }
+
+pub fn find_header(headers: Vec<Header>, name: str) -> Option<str> {
+    for h in headers {
+        if same(h.name, name) { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+pub fn count_header(headers: Vec<Header>, name: str) -> u64 {
+    let n: u64 = 0
+    for h in headers {
+        if same(h.name, name) { n += 1 }
+    }
+    n
+}
+
+pub fn is_token(text: [u8]) -> bool {
+    if text.len == 0 { return false }
+    for b in text {
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        let sign = b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == 39 || b == '*' || b == '+'
+            || b == '-' || b == '.' || b == '^' || b == '_' || b == 96 || b == '|' || b == '~'
+        if !letter && !sign { return false }
+    }
+    true
+}
+
+/// Reads up to the blank line and gives the head without it.
+priv fn read_head(mut c: gatepane.conn.Conn, deadline: u64) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Problem }
+{
+    let scanned: u64 = 0
+    while true {
+        let have = c.rx.len()
+        let end = std.bytes.find(c.rx.view_of(), scanned, have, b"\r\n\r\n")
+        if end < have {
+            if end > MAX_HEAD { fail .Bad("The headers are too large.") }
+            let head = std.bytes.Bytes.new()
+            head.push_bytes(c.rx.view_of()[0..end])
+            c.rx.consume(end + 4)
+            return head
+        }
+        if have > MAX_HEAD { fail .Bad("The headers are too large.") }
+        scanned = if have > 3 { have - 3 } else { 0 }
+        let more = try { c.fill(deadline)? } catch { fault => fail problem_of(fault) }
+        if !more {
+            if have == 0 { fail .Closed }
+            fail .Broken
+        }
+    }
+    fail .Broken
+}
+
+priv fn split_lines(head: [u8]) -> Vec<str> fails { Problem } {
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    while at <= head.len {
+        let end = std.bytes.find(head, at, head.len, CRLF)
+        let line = head[at..end]
+        for b in line {
+            if (b < 32 && b != 9) || b == 127 { fail .Bad("A header contains a control character.") }
+        }
+        lines.push(std.text.from_utf8_lossy(line))
+        if lines.len() > MAX_HEADERS { fail .Bad("There are too many headers.") }
+        if end == head.len { break }
+        at = end + 2
+    }
+    lines
+}
+
+priv fn read_headers(lines: Vec<str>) -> Vec<Header> fails { Problem } {
+    let headers: Vec<Header> = []
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        let colon = line.find(":") ?? 0
+        if colon == 0 || !is_token(std.bytes.of_str(line)[0..colon]) { fail .Bad("A header has an invalid name.") }
+        headers.push(Header { name: line[0..colon].clone(), value: std.text.trim(line[colon + 1..line.len()]) })
+    }
+    headers
+}
+
+/// A length header as a number. Only plain digits count.
+priv fn parse_length(text: str) -> u64 fails { Problem } {
+    if text.len() == 0 || text.len() > 15 { fail .Bad("Content-Length is invalid.") }
+    for b in std.bytes.of_str(text) {
+        if b < '0' || b > '9' { fail .Bad("Content-Length is invalid.") }
+    }
+    std.text.parse_u64(text) catch { _ => fail .Bad("Content-Length is invalid.") }
+}
+
+priv fn framing_of(headers: Vec<Header>, modern: bool, fallback: Framing) -> Framing fails { Problem } {
+    let lengths = count_header(headers, "Content-Length")
+    let codings = count_header(headers, "Transfer-Encoding")
+    if codings > 0 {
+        if lengths > 0 || codings > 1 || !modern { fail .Bad("The length of the body is ambiguous.") }
+        if !same(find_header(headers, "Transfer-Encoding") ?? "", "chunked") {
+            fail .Bad("This Transfer-Encoding isn't supported.")
+        }
+        return .Chunked
+    }
+    if lengths > 1 { fail .Bad("The length of the body is ambiguous.") }
+    if lengths == 1 {
+        let bytes = parse_length(find_header(headers, "Content-Length") ?? "")?
+        return if bytes == 0 { .None } else { .Length { bytes } }
+    }
+    fallback
+}
+
+pub fn read_request(mut c: gatepane.conn.Conn, deadline: u64) -> Request
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Problem }
+{
+    let head = read_head(mut c, deadline)?
+    let lines = split_lines(head.view_of())?
+    let words = lines[0].split(" ")
+    if words.len() != 3 || !is_token(std.bytes.of_str(words[0])) || words[1].is_empty() { fail .Bad("The request line is invalid.") }
+    let modern = words[2] == "HTTP/1.1"
+    if !modern && words[2] != "HTTP/1.0" { fail .Bad("Only HTTP/1.1 is supported.") }
+    if !std.bytes.is_ascii(std.bytes.of_str(words[1])) { fail .Bad("The address contains characters that must be encoded.") }
+    let headers = read_headers(lines)?
+    let framing = framing_of(headers, modern, .None)?
+    Request { method: words[0].clone(), target: words[1].clone(), modern, headers, framing }
+}
+
+/// Reads the final answer to a `method` request and skips the interim ones.
+pub fn read_reply(mut c: gatepane.conn.Conn, method: str, deadline: u64) -> Reply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Problem }
+{
+    while true {
+        let head = read_head(mut c, deadline)?
+        let lines = split_lines(head.view_of())?
+        let line = lines[0].clone()
+        if line.len() < 12 || !line.starts_with("HTTP/1.") { fail .Bad("The answer isn't HTTP/1.1.") }
+        if !line.is_char_boundary(9) || !line.is_char_boundary(12) { fail .Bad("The answer isn't HTTP/1.1.") }
+        let status = std.text.parse_u64(line[9..12]) catch { _ => fail .Bad("The answer has no status.") }
+        if status < 100 || status > 599 { fail .Bad("The answer has no status.") }
+        if status == 101 { fail .Bad("The service switched to another protocol.") }
+        if status < 200 { continue }
+        let headers = read_headers(lines)?
+        let empty = method == "HEAD" || status == 204 || status == 304
+        let framing: Framing = if empty { .None } else { framing_of(headers, line.starts_with("HTTP/1.1"), .UntilClose)? }
+        return Reply { status, headers, framing }
+    }
+    fail .Broken
+}
+
+pub fn Body.of(framing: Framing) -> Body {
+    let left: u64 = match framing {
+        .Length { bytes } => bytes,
+        _ => 0,
+    }
+    Body { framing, left, started: false, done: framing is .None }
+}
+
+priv fn need_more(mut c: gatepane.conn.Conn, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Problem } {
+    let more = try { c.fill(deadline)? } catch { fault => fail problem_of(fault) }
+    if !more { fail .Broken }
+}
+
+/// The next line of a chunked body, without its line break.
+priv fn read_line(mut c: gatepane.conn.Conn, deadline: u64) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Problem }
+{
+    while true {
+        let have = c.rx.len()
+        let end = std.bytes.find(c.rx.view_of(), 0, have, CRLF)
+        if end < have {
+            let line = std.text.from_utf8_lossy(c.rx.view_of()[0..end])
+            c.rx.consume(end + 2)
+            return line
+        }
+        if have > 8_192 { fail .Bad("The chunked body is invalid.") }
+        need_more(mut c, deadline)?
+    }
+    fail .Broken
+}
+
+priv fn parse_chunk_size(line: str, strict: bool) -> u64 fails { Problem } {
+    let end = line.find(";") ?? line.len()
+    if strict && end < line.len() { fail .Bad("The chunked body is invalid.") }
+    let digits = std.text.trim(line[0..end])
+    if digits.is_empty() || digits.len() > 12 || (strict && digits.len() != line.len()) { fail .Bad("The chunked body is invalid.") }
+    let size: u64 = 0
+    for b in std.bytes.of_str(digits) {
+        let .Some(nibble) = std.enc.hex_nibble(b) else { fail .Bad("The chunked body is invalid.") }
+        size = size * 16 + nibble.to_u64()
+    }
+    size
+}
+
+/// Appends the next piece of the body to `out` and sets `done` after the last one. `strict` is for
+/// requests: it also refuses chunk extensions and trailers.
+pub fn Body.next(mut b: Body, mut c: gatepane.conn.Conn, mut out: std.bytes.Bytes, strict: bool, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Problem }
+{
+    if b.done { return }
+    if b.framing is .Chunked && b.left == 0 {
+        if b.started {
+            if read_line(mut c, deadline)? != "" { fail .Bad("The chunked body is invalid.") }
+        }
+        b.started = true
+        b.left = parse_chunk_size(read_line(mut c, deadline)?, strict)?
+        if b.left == 0 {
+            while read_line(mut c, deadline)? != "" {
+                if strict { fail .Bad("Trailers aren't supported.") }
+            }
+            b.done = true
+            return
+        }
+    }
+    if c.rx.len() == 0 {
+        let more = try { c.fill(deadline)? } catch { fault => fail problem_of(fault) }
+        if !more {
+            if !(b.framing is .UntilClose) { fail .Broken }
+            b.done = true
+            return
+        }
+    }
+    let have = c.rx.len()
+    let take = if b.framing is .UntilClose { have } else { std.num.min(have, b.left) }
+    out.push_bytes(c.rx.view_of()[0..take])
+    c.rx.consume(take)
+    if !(b.framing is .UntilClose) {
+        b.left -= take
+        if b.left == 0 && b.framing is .Length { b.done = true }
+    }
+}
+
+/// Reads the whole body, or gives `None` once it's larger than `max`.
+pub fn read_all(mut c: gatepane.conn.Conn, framing: Framing, max: u64, strict: bool, idle: u64) -> Option<std.bytes.Bytes>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Problem }
+{
+    let out = std.bytes.Bytes.new()
+    if framing is .Length { bytes } {
+        if bytes > max { return .None }
+    }
+    let body = Body.of(framing)
+    while !body.done {
+        body.next(mut c, mut out, strict, std.sys.Clock.now() + idle)?
+        if out.len() > max { return .None }
+    }
+    .Some(out)
+}
+
+/// A body that's written in chunks if `chunked`, or as it is.
+pub fn write_piece(mut c: gatepane.conn.Conn, data: [u8], chunked: bool, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { gatepane.conn.Fault }
+{
+    if data.len == 0 { return }
+    if !chunked {
+        c.write_all(data, deadline)?
+        return
+    }
+    let framed = std.bytes.Bytes.with_capacity(data.len + 32)
+    framed.push_str("${std.text.fmt_hex_u64(data.len, 1)}\r\n")
+    framed.push_bytes(data)
+    framed.push_str("\r\n")
+    c.write_all(framed.view_of(), deadline)?
+}
+
+pub fn write_end(mut c: gatepane.conn.Conn, chunked: bool, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { gatepane.conn.Fault }
+{
+    if chunked { c.write_all(b"0\r\n\r\n", deadline)? }
+}
+
+/// A head from its first line and its headers.
+pub fn head_bytes(first: str, headers: Vec<Header>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$first\r\n")
+    for h in headers {
+        out.push_str(h.name)
+        out.push_str(": ")
+        out.push_str(h.value)
+        out.push_str("\r\n")
+    }
+    out.push_str("\r\n")
+    out
+}
+
+/// Headers that only concern one connection, including those that `Connection` names.
+pub fn drop_hop_headers(headers: Vec<Header>) -> Vec<Header> {
+    let named: Vec<str> = ["connection", "proxy-connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "proxy-authorization", "proxy-authenticate", "content-length"]
+    for h in headers {
+        if same(h.name, "Connection") {
+            for part in h.value.split(",") { named.push(lower(std.text.trim(part))) }
+        }
+    }
+    let kept: Vec<Header> = []
+    for h in headers {
+        if !named.contains(lower(h.name)) { kept.push(h.clone()) }
+    }
+    kept
+}
+
+pub fn wants_close(req: Request) -> bool {
+    let value = lower(find_header(req.headers, "Connection") ?? "")
+    value.contains("close") || (!req.modern && !value.contains("keep-alive"))
+}
+
+pub fn reason(status: u64) -> str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        407 => "Proxy Authentication Required",
+        409 => "Conflict",
+        410 => "Gone",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Status",
+    }
+}

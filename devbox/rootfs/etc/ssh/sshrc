@@ -1,0 +1,9 @@
+#!/bin/sh
+# sshd runs this for Remote-SSH, interactive shells and non-interactive commands.
+# Links the owner's forwarded agent into /run/devbox-agent/, where the AI's git finds it to sign and push.
+[ -S "${SSH_AUTH_SOCK:-}" ] || exit 0
+umask 077
+dir=/run/devbox-agent
+mkdir -p "$dir" || exit 1
+find "$dir" -maxdepth 1 -xtype l -delete
+ln -sfn "$SSH_AUTH_SOCK" "$dir/$(basename "$(dirname "$SSH_AUTH_SOCK")").$(basename "$SSH_AUTH_SOCK")"

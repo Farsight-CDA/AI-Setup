@@ -1,0 +1,7 @@
+text: Create and finalize invoices, which can't be undone
+details: "A real invoice that counts in your bookkeeping. Lexware doesn't send it by itself."
+summary: "Finalize an invoice for {body.address.name|body.address.contactId}"
+routes:
+  - route: POST /v1/invoices?finalize=true
+    query: invoices.finalize.schema.yaml
+    body: any

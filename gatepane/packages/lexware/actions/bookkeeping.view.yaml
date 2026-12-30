@@ -1,0 +1,15 @@
+text: View bookkeeping vouchers, payments and receipts
+details: "Income and expenses with their files and whether they are paid. Also a list of all invoices and other documents."
+routes:
+  - route: GET /v1/voucherlist
+    query: any
+  - route: GET /v1/vouchers
+    query: any
+  - route: GET /v1/vouchers/{id}
+    query: any
+  - route: GET /v1/payments/{id}
+    query: any
+  - route: GET /v1/files/{id}
+    query: any
+  - route: GET /v1/files/{id}/status
+    query: any

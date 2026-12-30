@@ -1,0 +1,9 @@
+# An invented invoicing service, only for the tests. Its actions resemble those of a real one.
+title: Invoices
+description: Invoices and contacts
+docs: https://docs.invoices.example/
+hosts:
+  api.invoices.example:
+    header: Authorization
+    value: Bearer {key}
+strip: [X-Api-Key]

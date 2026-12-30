@@ -1,0 +1,41 @@
+# Trying Gatepane out on one computer. Start it with dev/run.sh.
+public_url: http://localhost:8081
+listen:
+  https: 127.0.0.1:8443
+  web: 127.0.0.1:8081
+  metrics: 127.0.0.1:8888
+# Created by dev/run.sh.
+ca:
+  certificate: ../run/ca.pem
+  key: ../run/ca.key
+data_dir: ../run
+
+# Everybody gets in. Behind Authelia it's this instead:
+# login:
+#   header: Remote-User
+#   groups_header: Remote-Groups
+#   admin_group: gatepane-admins  # whoever is in it may approve and change everything
+#   approver_group: gatepane      # may only approve. Optional
+#   logout_url: https://...
+# Then `listen` needs network interfaces, like `https: agents:443` and `web: web:8081`, so that the AI only reaches the
+# services.
+login:
+  demo: true
+
+# For programs that list and deny requests, but can't approve them.
+api_token_file: ../run/api_token
+
+# The keys of services, which the AI never gets. Admins choose one of these names for each service.
+service_keys:
+  Lexware API: ../run/keys/Lexware API
+
+# What the AI gets itself, after a person approved it. Bitwarden and Vaultwarden work as well:
+# vaultwarden:
+#   kind: bitwarden
+#   server: https://vault.example.com
+#   email: gatepane@example.com
+#   password_file: ...
+ai_secrets:
+  files:
+    kind: files
+    dir: ../run/secrets

@@ -1,0 +1,6 @@
+text: Delete invoices
+summary: "Delete the invoice {path.id}"
+routes:
+  - route: DELETE /v1/invoices/{id}
+    query: none
+    body: none

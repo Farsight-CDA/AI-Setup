@@ -1,0 +1,5 @@
+type: object
+additionalProperties: false
+required: [file]
+properties:
+  file: true

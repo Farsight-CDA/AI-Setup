@@ -1,0 +1,79 @@
+[package]
+name = "voxpane"
+version = "0.15.2"
+edition = "2021"
+publish = false
+
+[lib]
+name = "voxpane_lib"
+crate-type = ["cdylib"]
+path = "src/android.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+ogg = "0.9"
+opus = "0.4"
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
+regex = "1"
+ring = "0.17"
+tempfile = "3"
+zeroize = "1"
+zstd = { version = "0.14", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["gzip", "http2", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.13.1", features = [] }
+tokio = { version = "1", features = ["time", "sync", "macros"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = { version = "3.6", features = ["wayland-data-control"] }
+png = "0.18"
+cpal = "0.16"
+dirs = "7"
+semver = "1"
+open = { version = "5", features = ["shellexecute-on-windows"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+tauri = { version = "2.13.1", features = ["tray-icon", "unstable"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["process", "time", "sync", "macros"] }
+
+[target.'cfg(not(any(windows, target_os = "android")))'.dependencies]
+tauri-plugin-global-shortcut = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cairo-rs = { version = "0.22", features = ["png"] }
+gdk = "0.19"
+gtk = "0.19"
+webkit2gtk = "3"
+raw-window-handle = "0.6"
+x11rb = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WindowsWebServices", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Media_Audio", "Win32_UI_Shell"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+integration-test = []
+
+# LTO would shrink the binaries by 17 to 30% but double the Windows build time.
+[profile.release]
+strip = true
+opt-level = "s"
+lto = "off"
+incremental = true

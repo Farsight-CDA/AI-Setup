@@ -1,0 +1,10 @@
+text: Create and change bookkeeping vouchers
+details: "Income and expenses with amount, tax and category. They count right away, unless the AI marks them as to be checked."
+summary: "Save the voucher {body.voucherNumber} over {body.totalGrossAmount} EUR"
+routes:
+  - route: POST /v1/vouchers
+    query: none
+    body: any
+  - route: PUT /v1/vouchers/{id}
+    query: none
+    body: any

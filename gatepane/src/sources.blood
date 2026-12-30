@@ -1,0 +1,98 @@
+/// Where the AI's secrets come from. The keys of services never come from here, see `gatepane.keys`.
+namespace gatepane.sources
+
+pub enum Kind {
+    /// One file per secret.
+    Files { dir: str },
+    /// An account in Bitwarden or Vaultwarden, with everything that it sees.
+    Bitwarden { account: gatepane.vault.Account },
+}
+
+pub struct Source {
+    pub name: str,
+    pub kind: Kind,
+}
+
+pub enum Value {
+    Plain { text: str },
+    /// Only opened when the AI gets it.
+    Sealed { sealed: gatepane.vault.Sealed },
+}
+
+pub struct Field {
+    pub name: str,
+    pub value: Value,
+}
+
+/// One entry with everything in it, for the AI.
+pub struct Secret {
+    pub id: str,
+    pub name: str,
+    pub fields: Vec<Field>,
+}
+
+pub fn Secret.field_names(s: Secret) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in s.fields { out.push(f.name.clone()) }
+    out
+}
+
+pub fn Field.open(f: Field) -> str fails { gatepane.data.Invalid } {
+    match f.value {
+        .Plain { text } => text.clone(),
+        .Sealed { sealed } => sealed.open()?,
+    }
+}
+
+priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
+
+/// Reads the source `name` in the configuration.
+pub fn read_config(name: str, v: std.json.Value, base: str) -> Source fails { gatepane.data.Invalid } {
+    let place = "ai_secrets.$name"
+    let kind: Kind = match gatepane.data.need_text(v, "kind", place)? {
+        "files" => {
+            gatepane.data.only(v, ["kind", "dir"], place)?
+            .Files { dir: std.path.join(base, gatepane.data.need_text(v, "dir", place)?) }
+        },
+        "bitwarden" => {
+            gatepane.data.only(v, ["kind", "server", "email", "password_file"], place)?
+            let (host, port) = gatepane.vault.read_server(gatepane.data.need_text(v, "server", place)?, place)?
+            let account = gatepane.vault.Account {
+                host,
+                port,
+                email: gatepane.data.need_text(v, "email", place)?,
+                password_file: std.path.join(base, gatepane.data.need_text(v, "password_file", place)?),
+            }
+            .Bitwarden { account }
+        },
+        _ => fail bad("$place.kind has to be files or bitwarden."),
+    }
+    Source { name: name.clone(), kind }
+}
+
+/// All entries with everything in them, and why they may be old.
+pub fn read_secrets(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, source: Source) -> (Vec<Secret>, str)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { gatepane.data.Invalid }
+{
+    let out: Vec<Secret> = []
+    match source.kind {
+        .Files { dir } => {
+            let files = std.sys.Fs.list(dir) catch { _ => fail bad("The folder of ${source.name} can't be read.") }
+            for file in files {
+                if file.name.starts_with(".") || file.kind is .Dir { continue }
+                let text = std.sys.Fs.read_text(std.path.join(dir, file.name)) catch { _ => fail bad("${file.name} in ${source.name} can't be read.") }
+                out.push(Secret { id: file.name.clone(), name: file.name.clone(), fields: [Field { name: "value", value: .Plain { text: std.text.trim(text) } }] })
+            }
+            (out, "")
+        },
+        .Bitwarden { account } => {
+            let (items, problem) = gatepane.vault.items(app, shelf, account, source.name)?
+            for item in items {
+                let fields: Vec<Field> = []
+                for f in item.fields { fields.push(Field { name: f.name.clone(), value: .Sealed { sealed: f.clone() } }) }
+                out.push(Secret { id: item.id.clone(), name: item.name.clone(), fields })
+            }
+            (out, problem)
+        },
+    }
+}

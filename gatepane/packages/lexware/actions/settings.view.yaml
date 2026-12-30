@@ -1,0 +1,13 @@
+text: View the company profile and settings
+details: "Company data, tax settings, payment terms, posting categories and layouts."
+routes:
+  - route: GET /v1/profile
+    query: any
+  - route: GET /v1/countries
+    query: any
+  - route: GET /v1/payment-conditions
+    query: any
+  - route: GET /v1/posting-categories
+    query: any
+  - route: GET /v1/print-layouts
+    query: any

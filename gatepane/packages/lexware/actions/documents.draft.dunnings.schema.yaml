@@ -1,0 +1,8 @@
+# The invoice that the dunning is for.
+type: object
+additionalProperties: false
+required: [precedingSalesVoucherId]
+properties:
+  precedingSalesVoucherId:
+    type: string
+    maxLength: 36

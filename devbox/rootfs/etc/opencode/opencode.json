@@ -1,0 +1,12 @@
+{
+  "instructions": ["/etc/opencode/instructions/*.md"],
+  "permissions": [
+    { "action": "shell", "resource": "ssh-add *", "effect": "ask" },
+    { "action": "shell", "resource": "*SSH_AUTH_SOCK*", "effect": "ask" }
+  ],
+  "plugins": [
+    "github:Farsight-CDA/opencode-antigravity-acp#main",
+    "github:Farsight-CDA/AI-Setup#main::path:voxpane/plugin/voxpane"
+  ],
+  "experimental": { "media_blob": true }
+}

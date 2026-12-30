@@ -1,0 +1,6 @@
+text: Upload receipts as PDF or image, at most 5 MB
+summary: "Upload the receipt {body.file.name} ({body.file.size} bytes)"
+routes:
+  - route: POST /v1/files
+    query: none
+    body: files.upload.schema.yaml

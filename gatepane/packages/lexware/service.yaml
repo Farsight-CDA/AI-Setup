@@ -1,0 +1,7 @@
+title: Lexware Office
+description: Invoices, quotations, contacts, articles and bookkeeping
+docs: https://developers.lexware.io/docs/
+hosts:
+  api.lexware.io:
+    header: Authorization
+    value: Bearer {key}

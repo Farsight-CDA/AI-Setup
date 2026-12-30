@@ -1,0 +1,146 @@
+/* The messages of a request, oldest first. The logo and the clock stand next to the latest. */
+#trail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+}
+#now {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+.trail :is(#trail, #now) { pointer-events: auto }
+#waiting.trail {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-content: stretch;
+  justify-items: stretch;
+}
+.trail #trail {
+  position: relative;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #4a5468 transparent;
+  padding: 14px 24px 14px 14px;
+  mask-image: linear-gradient(transparent, #000 30px);
+}
+/* Centered until the messages fill the page. */
+.trail #trail > div {
+  display: grid;
+  flex: none;
+  width: 100%;
+  max-width: 660px;
+  margin: auto;
+}
+.trail #now {
+  grid-area: var(--last) / 1;
+  align-self: start;
+  justify-self: start;
+  justify-items: end;
+  width: 44px;
+  gap: 1px;
+  padding-top: 8px;
+  color: #d9c8ff;
+  font-size: 12px;
+  line-height: 20px;
+}
+.trail #now :is(svg, .mark) { width: 26px; height: 26px }
+.trail .mark img { inset: -25px; width: 76px }
+#waiting.trail[hidden] #now { visibility: hidden }
+#waitingProgress { display: contents }
+#waitingProgress p {
+  grid-column: 1;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 14px;
+  margin: 0;
+  padding: 7px 0;
+  color: var(--secondary, #b5bed1);
+  font: 14px/20px system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+#waitingProgress p::before {
+  content: attr(data-at) / "";
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: .85;
+}
+#waitingProgress p:last-child {
+  /* Room for the logo and the clock. */
+  min-height: 62px;
+  color: var(--ink, #eef1f7);
+  font-size: 16px;
+  line-height: 24px;
+}
+#waitingProgress p:last-child::before { visibility: hidden }
+/* The microphone covers the lower edge. */
+#stage .trail #trail {
+  padding: 18px 16px calc(env(safe-area-inset-bottom) + 108px) 8px;
+}
+#stage #waitingProgress p { gap: 11px }
+@media (prefers-reduced-motion: no-preference) {
+  #waitingProgress p:last-child { animation: message .3s ease-out }
+}
+@keyframes message { from { opacity: 0 } }
+#waiting.failed { background: var(--paper, #101218) }
+#waiting.failed > :not(#turnError) { display: none }
+.trouble {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  max-width: 460px;
+  padding: 0 20px;
+  color: var(--secondary, #b5bed1);
+  font: 13.5px/1.4 system-ui, sans-serif;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.trouble b { color: var(--ink, #eef1f7); font-size: 17px; font-weight: 550; letter-spacing: -.3px }
+/* A provider can send a whole page as its reason. The title attribute has all of it. */
+.trouble span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
+.trouble :is(span, button):empty { display: none }
+.trouble button { color: var(--ink, #eef1f7); margin-top: 6px; padding: 5px 14px; font-weight: 600; pointer-events: auto }
+#turnError::before {
+  content: "!";
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  margin-bottom: 4px;
+  border: 2px solid;
+  border-radius: 50%;
+  color: #ffb591;
+  font: 500 20px/1 system-ui, sans-serif;
+}
+#stage #turnError { max-width: 320px; padding-bottom: 50px; font-size: 14.5px }
+#stage #turnError b { font-size: 19px }
+#stage #turnError button { min-height: 44px; padding: 0 22px; font-size: 15px }
+/* Nothing is known about the progress until the connection is back. */
+.offline :is(.mark, .mark img, #now svg) { animation-play-state: paused }
+.offline .mark { opacity: .5 }
+/* The page after the last answer shows what OpenCode is doing. */
+#next.working { position: relative }
+#next.working::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+#position.working::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  vertical-align: 1px;
+  border-radius: 50%;
+  background: #a4eff0;
+}
+#stage #waiting.followup { pointer-events: auto; touch-action: pan-x pan-y }

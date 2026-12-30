@@ -1,0 +1,246 @@
+/// Opens what Bitwarden and Vaultwarden encrypted. This only reads: nothing here can encrypt.
+///
+/// AES and RSA are only needed for decryption here, which Blood's library doesn't have.
+namespace gatepane.unseal
+
+/// It's in another format, or the key doesn't fit.
+@derive(Eq, Show, Copy)
+pub enum Failure {
+    Sealed,
+}
+
+priv fn xtime(a: u8) -> u8 {
+    let doubled = (a & 0x7f) << 1
+    if a >= 0x80 { doubled ^ 0x1b } else { doubled }
+}
+
+/// Multiplies in the field of AES.
+priv fn times(a: u8, b: u8) -> u8 {
+    let out: u8 = 0
+    let power = a
+    for bit in 0..8 {
+        if (b.to_u64() >> bit) & 1 == 1 { out = out ^ power }
+        power = xtime(power)
+    }
+    out
+}
+
+/// The S-box of AES and its inverse, as FIPS 197 defines them.
+priv fn boxes() -> (Vec<u8>, Vec<u8>) {
+    let forward = std.Vec.zeroed_u8(256)
+    let back = std.Vec.zeroed_u8(256)
+    // 3 generates the whole field, and 246 is its inverse.
+    let p: u8 = 1
+    let q: u8 = 1
+    for _i in 0..255 {
+        let mixed = q ^ q.rotate_left(1) ^ q.rotate_left(2) ^ q.rotate_left(3) ^ q.rotate_left(4) ^ 0x63
+        forward[p.to_u64()] = mixed
+        back[mixed.to_u64()] = p
+        p = times(p, 3)
+        q = times(q, 246)
+    }
+    forward[0] = 0x63
+    back[0x63] = 0
+    (forward, back)
+}
+
+/// The 15 round keys of AES-256, one after the other.
+priv fn round_keys(key: [u8], sbox: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in key { out.push(b) }
+    let round: u8 = 1
+    while out.len() < 240 {
+        let at = out.len()
+        let word: [u8; 4] = [out[at - 4], out[at - 3], out[at - 2], out[at - 1]]
+        if at % 32 == 0 {
+            word = [sbox[word[1].to_u64()] ^ round, sbox[word[2].to_u64()], sbox[word[3].to_u64()], sbox[word[0].to_u64()]]
+            round = xtime(round)
+        } else if at % 32 == 16 {
+            for i in 0..4 { word[i] = sbox[word[i].to_u64()] }
+        }
+        for i in 0..4 { out.push(out[at - 32 + i] ^ word[i]) }
+    }
+    out
+}
+
+/// AES-256-CBC with PKCS #7 padding.
+pub fn aes_cbc(key: [u8], iv: [u8], data: [u8]) -> Vec<u8> fails { Failure } {
+    if key.len != 32 || iv.len != 16 || data.len == 0 || data.len % 16 != 0 { fail .Sealed }
+    let (sbox, inverse) = boxes()
+    let keys = round_keys(key, sbox)
+    // How each byte is mixed into a column.
+    let by9 = std.Vec.zeroed_u8(256)
+    let by11 = std.Vec.zeroed_u8(256)
+    let by13 = std.Vec.zeroed_u8(256)
+    let by14 = std.Vec.zeroed_u8(256)
+    for i in 0..256 {
+        let b = (i & 255).to_u8()
+        by9[i] = times(b, 9)
+        by11[i] = times(b, 11)
+        by13[i] = times(b, 13)
+        by14[i] = times(b, 14)
+    }
+    let out: Vec<u8> = []
+    for block in 0..data.len / 16 {
+        let from = block * 16
+        let s: [u8; 16] = [0; 16]
+        for i in 0..16 { s[i] = data[from + i] ^ keys[224 + i] }
+        for passed in 0..14 {
+            let round = 13 - passed
+            // Shifts the rows back and replaces the bytes.
+            let t: [u8; 16] = [0; 16]
+            for i in 0..16 { t[(i + 4 * (i % 4)) % 16] = inverse[s[i].to_u64()] }
+            for i in 0..16 { t[i] = t[i] ^ keys[round * 16 + i] }
+            s = t
+            if round == 0 { continue }
+            for c in 0..4 {
+                let a = t[4 * c].to_u64()
+                let b = t[4 * c + 1].to_u64()
+                let d = t[4 * c + 2].to_u64()
+                let e = t[4 * c + 3].to_u64()
+                s[4 * c] = by14[a] ^ by11[b] ^ by13[d] ^ by9[e]
+                s[4 * c + 1] = by9[a] ^ by14[b] ^ by11[d] ^ by13[e]
+                s[4 * c + 2] = by13[a] ^ by9[b] ^ by14[d] ^ by11[e]
+                s[4 * c + 3] = by11[a] ^ by13[b] ^ by9[d] ^ by14[e]
+            }
+        }
+        for i in 0..16 { out.push(s[i] ^ (if block == 0 { iv[i] } else { data[from - 16 + i] })) }
+    }
+    let padding = out[out.len() - 1].to_u64()
+    if padding == 0 || padding > 16 { fail .Sealed }
+    for i in 0..padding { if out[out.len() - 1 - i].to_u64() != padding { fail .Sealed } }
+    out.truncate(out.len() - padding)
+    out
+}
+
+priv fn number(bytes: [u8]) -> std.bigint.BigInt fails { Failure } {
+    std.bigint.BigInt.parse_radix(std.enc.hex_str(bytes), 16) catch { _ => fail .Sealed }
+}
+
+/// `c` to the power of `d`, modulo `n`, with as many bytes as `n`.
+priv fn power(c: [u8], d: [u8], n: [u8]) -> Vec<u8> fails { Failure } {
+    let modulus = number(n)?
+    let base = number(c)?
+    let out = std.bigint.BigInt.parse("1") catch { _ => fail .Sealed }
+    for byte in d {
+        for bit in 0..8 {
+            out = out.mul(out).rem(modulus) catch { _ => fail .Sealed }
+            if (byte.to_u64() >> (7 - bit)) & 1 == 1 { out = out.mul(base).rem(modulus) catch { _ => fail .Sealed } }
+        }
+    }
+    let hex = out.to_str_radix(16)
+    let full = "${"0".repeat(2 * n.len - hex.len())}$hex"
+    std.enc.hex_decode_vec(full) catch { _ => fail .Sealed }
+}
+
+/// The content of the DER element at `at`, and where the next one starts.
+priv fn element(der: [u8], at: u64, tag: u8) -> (u64, u64) fails { Failure } {
+    if at + 2 > der.len || der[at] != tag { fail .Sealed }
+    let start = at + 2
+    let len = der[at + 1].to_u64()
+    if len >= 0x80 {
+        let count = len - 0x80
+        if count == 0 || count > 3 || start + count > der.len { fail .Sealed }
+        len = 0
+        for i in 0..count { len = len * 256 + der[start + i].to_u64() }
+        start += count
+    }
+    if start + len > der.len { fail .Sealed }
+    (start, start + len)
+}
+
+/// The modulus and the private exponent of an RSA key as PKCS #8.
+priv fn rsa_numbers(der: [u8]) -> (Vec<u8>, Vec<u8>) fails { Failure } {
+    let (outer, _) = element(der, 0, 0x30)?
+    let (_, version) = element(der, outer, 0x02)?
+    let (_, algorithm) = element(der, version, 0x30)?
+    let (wrapped, _) = element(der, algorithm, 0x04)?
+    let (inner, _) = element(der, wrapped, 0x30)?
+    let (_, zero) = element(der, inner, 0x02)?
+    let (n_from, n_to) = element(der, zero, 0x02)?
+    let (_, public) = element(der, n_to, 0x02)?
+    let (d_from, d_to) = element(der, public, 0x02)?
+    let n: Vec<u8> = []
+    for b in der[n_from..n_to] { if !n.is_empty() || b != 0 { n.push(b) } }
+    let d: Vec<u8> = []
+    for b in der[d_from..d_to] { d.push(b) }
+    (n, d)
+}
+
+priv fn sha1(parts: Vec<Vec<u8>>) -> [u8; 20] {
+    let h = std.crypto.Sha1.new()
+    for part in parts { h.update(part.view_of()) }
+    h.finish()
+}
+
+/// Covers `data` with the mask that SHA-1 makes of `seed`.
+priv fn unmask(data: [u8], seed: [u8]) -> Vec<u8> {
+    let own: Vec<u8> = []
+    for b in seed { own.push(b) }
+    let out: Vec<u8> = []
+    let count: u64 = 0
+    while out.len() < data.len {
+        let mask = sha1([own.clone(), [0, 0, 0, (count & 255).to_u8()]])
+        for b in mask { if out.len() < data.len { out.push(data[out.len()] ^ b) } }
+        count += 1
+    }
+    out
+}
+
+/// RSA-OAEP with SHA-1. `der` is the private key as PKCS #8.
+pub fn rsa_oaep(der: [u8], data: [u8]) -> Vec<u8> fails { Failure } {
+    let (n, d) = rsa_numbers(der)?
+    if n.len() < 256 || n.len() > 512 || data.len != n.len() { fail .Sealed }
+    let padded = power(data, d.view_of(), n.view_of())?
+    let v = padded.view_of()
+    let seed = unmask(v[1..21], v[21..])
+    let block = unmask(v[21..], seed.view_of())
+    let empty = sha1([])
+    if v[0] != 0 || !std.bytes.eq(block.view_of()[0..20], empty) { fail .Sealed }
+    let at: u64 = 20
+    while at < block.len() && block[at] == 0 { at += 1 }
+    if at == block.len() || block[at] != 1 { fail .Sealed }
+    let out: Vec<u8> = []
+    for b in block.view_of()[at + 1..] { out.push(b) }
+    out
+}
+
+priv fn decoded(text: str) -> Vec<u8> fails { Failure } {
+    std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard) catch { _ => fail .Sealed }
+}
+
+/// Opens a text like `2.iv|data|mac`. The first half of `key` is for AES, the second one for the MAC.
+pub fn open(key: Vec<u8>, sealed: str) -> Vec<u8> fails { Failure } {
+    let parts = sealed.split("|")
+    if key.len() != 64 || parts.len() != 3 || !parts[0].starts_with("2.") { fail .Sealed }
+    let iv = decoded(parts[0][2..parts[0].len()].clone())?
+    let data = decoded(parts[1])?
+    let mac = decoded(parts[2])?
+    let signed = iv.clone()
+    for b in data { signed.push(b) }
+    if !std.crypto.hmac_sha256_verify(key.view_of()[32..64], signed.view_of(), mac.view_of()) { fail .Sealed }
+    aes_cbc(key.view_of()[0..32], iv.view_of(), data.view_of())?
+}
+
+pub fn open_text(key: Vec<u8>, sealed: str) -> str fails { Failure } {
+    std.text.from_utf8(open(key, sealed)?) catch { _ => fail .Sealed }
+}
+
+/// Opens a key like `4.data`, which was encrypted for somebody's RSA key.
+pub fn open_shared(der: Vec<u8>, sealed: str) -> Vec<u8> fails { Failure } {
+    if !sealed.starts_with("4.") { fail .Sealed }
+    rsa_oaep(der.view_of(), decoded(sealed[2..sealed.len()].clone())?.view_of())?
+}
+
+/// What the password of an account becomes: the key that opens the account's key, and the proof for the login.
+pub fn of_password(email: str, password: str, rounds: u32) -> (Vec<u8>, str) fails { Failure } {
+    let secret = std.bytes.of_str(password)
+    let master = std.crypto.pbkdf2_hmac_sha256(secret.view_of(), std.bytes.of_str(email).view_of(), rounds, 32) catch { _ => fail .Sealed }
+    let proof = std.crypto.pbkdf2_hmac_sha256(master.view_of(), secret.view_of(), 1, 32) catch { _ => fail .Sealed }
+    let key: Vec<u8> = []
+    for purpose in ["enc", "mac"] {
+        let half = std.crypto.hkdf_sha256_expand(master.view_of(), std.bytes.of_str(purpose).view_of(), 32) catch { _ => fail .Sealed }
+        for b in half { key.push(b) }
+    }
+    (key, std.enc.base64_str(proof.view_of(), .Standard))
+}

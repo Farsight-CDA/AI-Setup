@@ -1,0 +1,24 @@
+--- a/packages/core/src/session/model-request.ts
++++ b/packages/core/src/session/model-request.ts
+@@ -66,3 +66,5 @@
+ const AUDIO_VIDEO_TRIGGER = { bytes: 60 * 1024 * 1024, count: 4 }
+ const AUDIO_VIDEO_TARGET = { bytes: 30 * 1024 * 1024, count: 2 }
++const AUDIO_TRIGGER = { ...AUDIO_VIDEO_TRIGGER, count: 48 }
++const AUDIO_TARGET = { ...AUDIO_VIDEO_TARGET, count: 16 }
+ const IMAGE_REMOVED =
+@@ -393,4 +395,6 @@
+ /** Keeps the newest media within default and learned budgets, replacing older items with a note to read them again. */
+ export const boundMedia = (messages: TextRequest["messages"], overrides?: MediaLimit.Bounds) => {
++  // Keep the upstream combined budget for any history containing video.
++  const hasVideo = measureMedia(messages).counts.video > 0
+   const base = bound(
+     bound(
+@@ -404,6 +408,6 @@
+       return kind === "audio" || kind === "video"
+     },
+-    AUDIO_VIDEO_TRIGGER,
+-    AUDIO_VIDEO_TARGET,
++    hasVideo ? AUDIO_VIDEO_TRIGGER : AUDIO_TRIGGER,
++    hasVideo ? AUDIO_VIDEO_TARGET : AUDIO_TARGET,
+   )
+   if (overrides === undefined) return base

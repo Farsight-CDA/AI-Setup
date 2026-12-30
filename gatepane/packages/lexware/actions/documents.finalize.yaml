@@ -1,0 +1,13 @@
+text: Create and finalize quotations, order confirmations and delivery notes
+details: "They can't be edited afterwards. Lexware doesn't send them by itself."
+summary: "Finalize a document for {body.address.name|body.address.contactId}"
+routes:
+  - route: POST /v1/quotations?finalize=true
+    query: none
+    body: any
+  - route: POST /v1/order-confirmations?finalize=true
+    query: none
+    body: any
+  - route: POST /v1/delivery-notes?finalize=true
+    query: none
+    body: any

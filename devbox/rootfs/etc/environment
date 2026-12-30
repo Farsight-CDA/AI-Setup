@@ -1,0 +1,15 @@
+# The devbox's environment. PAM applies it to SSH sessions, and the entrypoint to OpenCode.
+PATH="/opt/ds/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+LANG="C.UTF-8"
+# Node, Bun and Python's requests don't use the system's certificates, which include Gatepane's.
+NODE_EXTRA_CA_CERTS="/usr/local/share/ca-certificates/gatepane.crt"
+REQUESTS_CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
+# Everyone shares one package cache in /cache instead of one per HOME. All sessions run as root, and npm locks it for
+# concurrent use.
+npm_config_cache="/cache/npm"
+# Upgrades come from the versions pinned in the Dockerfile.
+OPENCODE_DISABLE_AUTOUPDATE="1"
+DISABLE_AUTOUPDATER="1"
+AGY_CLI_DISABLE_AUTO_UPDATE="true"
+# Keep Claude Code's personal, synced and project skills out of OpenCode.
+OPENCODE_DISABLE_CLAUDE_CODE_SKILLS="1"

@@ -1,0 +1,47 @@
+text: View invoices, quotations and other sales documents
+details: "Also credit notes, payment reminders and recurring invoices, with their PDFs."
+routes:
+  - route: GET /v1/invoices/{id}
+    query: any
+  - route: GET /v1/invoices/{id}/document
+    query: any
+  - route: GET /v1/invoices/{id}/file
+    query: any
+  - route: GET /v1/credit-notes/{id}
+    query: any
+  - route: GET /v1/credit-notes/{id}/document
+    query: any
+  - route: GET /v1/credit-notes/{id}/file
+    query: any
+  - route: GET /v1/quotations/{id}
+    query: any
+  - route: GET /v1/quotations/{id}/document
+    query: any
+  - route: GET /v1/quotations/{id}/file
+    query: any
+  - route: GET /v1/order-confirmations/{id}
+    query: any
+  - route: GET /v1/order-confirmations/{id}/document
+    query: any
+  - route: GET /v1/order-confirmations/{id}/file
+    query: any
+  - route: GET /v1/delivery-notes/{id}
+    query: any
+  - route: GET /v1/delivery-notes/{id}/document
+    query: any
+  - route: GET /v1/delivery-notes/{id}/file
+    query: any
+  - route: GET /v1/dunnings/{id}
+    query: any
+  - route: GET /v1/dunnings/{id}/document
+    query: any
+  - route: GET /v1/dunnings/{id}/file
+    query: any
+  - route: GET /v1/down-payment-invoices/{id}
+    query: any
+  - route: GET /v1/down-payment-invoices/{id}/file
+    query: any
+  - route: GET /v1/recurring-templates
+    query: any
+  - route: GET /v1/recurring-templates/{id}
+    query: any

@@ -1,0 +1,22 @@
+text: Create drafts of invoices, quotations and other sales documents
+details: "Also credit notes and payment reminders. You can still edit drafts in Lexware, and nothing is sent."
+summary: "Create a draft for {body.address.name|body.address.contactId}"
+routes:
+  - route: POST /v1/invoices
+    query: documents.draft.invoices.schema.yaml
+    body: any
+  - route: POST /v1/credit-notes
+    query: documents.draft.credit_notes.schema.yaml
+    body: any
+  - route: POST /v1/quotations
+    query: none
+    body: any
+  - route: POST /v1/order-confirmations
+    query: documents.draft.order_confirmations.schema.yaml
+    body: any
+  - route: POST /v1/delivery-notes
+    query: documents.draft.delivery_notes.schema.yaml
+    body: any
+  - route: POST /v1/dunnings
+    query: documents.draft.dunnings.schema.yaml
+    body: any

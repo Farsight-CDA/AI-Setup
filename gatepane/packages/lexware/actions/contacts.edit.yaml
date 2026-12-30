@@ -1,0 +1,10 @@
+text: Create and change customers and suppliers
+details: "Names, addresses, email addresses and phone numbers."
+summary: "Save the contact {body.company.name|body.person.lastName}"
+routes:
+  - route: POST /v1/contacts
+    query: none
+    body: any
+  - route: PUT /v1/contacts/{id}
+    query: none
+    body: any

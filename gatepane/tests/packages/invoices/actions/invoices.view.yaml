@@ -1,0 +1,6 @@
+text: View invoices
+routes:
+  - route: GET /v1/invoices
+    query: invoices.view.schema.yaml
+  - route: GET /v1/invoices/{id}
+    query: none

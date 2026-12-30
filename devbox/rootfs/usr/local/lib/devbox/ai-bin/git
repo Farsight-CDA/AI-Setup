@@ -1,0 +1,84 @@
+#!/bin/sh
+# git for the AI; the opencode wrapper puts it first on the PATH. The devbox's environment makes the AI's commits the
+# owner's (DEVBOX_OWNER) and names their signing key; this credits the AI as co-author. Commits that /etc/gitconfig
+# signs use the owner's forwarded agent, and so a touch of their YubiKey (ssh:github-sign). Pushes use the AI's GitHub
+# token, which only reaches its own forks; where GitHub refuses it, they use the owner's push key, again with a touch
+# (ssh:github-push).
+set -eu
+git=/usr/bin/git
+fail() { echo "devbox: $*" >&2; exit 128; }
+owner=${DEVBOX_OWNER:?}
+home=/home/$owner
+
+# The subcommand is the first argument that isn't a global option or its value.
+subcommand=
+skip=
+for arg; do
+    if [ -n "$skip" ]; then
+        skip=
+    elif [ -z "$subcommand" ]; then
+        case "$arg" in
+            -C|-c|--git-dir|--work-tree|--namespace|--config-env) skip=1 ;;
+            -*) ;;
+            *) subcommand=$arg ;;
+        esac
+    fi
+done
+
+agent=
+for socket in /run/devbox-agent/*; do
+    if [ -S "$socket" ]; then
+        agent=$socket
+        break
+    fi
+done
+
+# Adds a setting for this git only.
+config() {
+    n=${GIT_CONFIG_COUNT:-0}
+    export "GIT_CONFIG_KEY_$n=$1" "GIT_CONFIG_VALUE_$n=$2" GIT_CONFIG_COUNT=$((n + 1))
+}
+
+unset SSH_AUTH_SOCK
+case "$subcommand" in
+    # Commits that /etc/gitconfig signs need the agent.
+    commit|merge|rebase|cherry-pick|revert|am|pull) [ -z "$agent" ] || export SSH_AUTH_SOCK="$agent" ;;
+esac
+
+# Credit the AI on the commits it writes.
+if [ "$subcommand" = commit ]; then
+    trailer="Co-authored-by: $DEVBOX_AI_GIT_NAME <$DEVBOX_AI_GIT_EMAIL>"
+    found=
+    for arg; do
+        shift
+        set -- "$@" "$arg"
+        if [ -z "$found" ] && [ "$arg" = commit ]; then
+            found=1
+            set -- "$@" --trailer "$trailer"
+        fi
+    done
+fi
+
+[ "$subcommand" = push ] || exec $git "$@"
+
+# Try the AI's token first; fall back to the owner's push key only where GitHub refused it.
+log=$(mktemp)
+status=0
+$git "$@" 2>"$log" || status=$?
+cat "$log" >&2
+if [ "$status" -eq 0 ] || ! grep -qE \
+    'Permission to .* denied|returned error: 403|Write access to repository not granted|Repository not found|Permission denied \(publickey\)' \
+    "$log"; then
+    rm -f "$log"
+    exit "$status"
+fi
+rm -f "$log"
+
+key=$home/.config/git/push_key.pub
+[ -n "$agent" ] || fail "The AI's token can't push here. Connect VS Code Remote-SSH or ssh to the devbox with agent forwarding, then retry."
+echo "devbox: the AI's token can't push here; pushing with $owner's push key (YubiKey touch for ssh:github-push)." >&2
+# Ignore personal SSH config and multiplexed connections; authenticate anew with this FIDO key only.
+export GIT_SSH_COMMAND="ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile=$key -o IdentityAgent=$agent -o 'PubkeyAcceptedAlgorithms=sk-*'"
+export GIT_ALLOW_PROTOCOL=ssh
+config url.git@github.com:.insteadOf https://github.com/
+exec $git "$@"

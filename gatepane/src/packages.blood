@@ -1,0 +1,260 @@
+/// What Gatepane knows about an application. Each package is a folder:
+///
+/// - `service.yaml`: its hosts, and where the key goes
+/// - `actions/{action}.yaml`: one thing the AI can do, which is one line in the settings
+/// - `actions/{name}.schema.yaml`: a JSON Schema for the query or body of one route
+///
+/// Packages come with Gatepane. Which actions the AI may use is set per service.
+namespace gatepane.packages
+
+pub struct Host {
+    pub name: str,
+    /// The header that carries the key, and its value with `{key}` in it.
+    pub key_header: str,
+    priv key_value: str,
+    /// Instead of `key_value`: the key is the password of this user.
+    priv basic_user: Option<str>,
+}
+
+pub struct Package {
+    /// The name of its folder.
+    pub name: str,
+    pub title: str,
+    pub hosts: Vec<Host>,
+    pub description: str,
+    pub docs: str,
+    /// More headers with credentials that the AI's programs may send, which are removed.
+    pub strip: Vec<str>,
+    pub actions: Vec<gatepane.rules.Action>,
+}
+
+pub fn Package.find_host(p: Package, name: str) -> Option<u64> {
+    for i in 0..p.hosts.len() { if p.hosts[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn Package.host_names(p: Package) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in p.hosts { out.push(h.name.clone()) }
+    out
+}
+
+/// The header with `key`, as this host wants it.
+pub fn Host.header_with(h: Host, key: str) -> gatepane.wire.Header {
+    let value = if h.basic_user is .Some(user) { "Basic ${std.enc.base64_str(std.bytes.of_str("$user:$key"), .Standard)}" } else { h.key_value.replace("{key}", key) }
+    gatepane.wire.Header { name: h.key_header.clone(), value }
+}
+
+priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
+
+priv fn check_host(host: str, place: str) fails { gatepane.data.Invalid } {
+    if host != gatepane.wire.lower(host) || host.ends_with(".") || host.contains(":") || host.contains("/") {
+        fail bad("$place.hosts needs plain host names in lower case.")
+    }
+    if (try tls.ServerName.parse(host)) is .Err(_) { fail bad("$place has the host $host, which isn't a valid name.") }
+}
+
+priv fn read_host(name: str, v: std.json.Value, place: str) -> Host fails { gatepane.data.Invalid } {
+    check_host(name, place)?
+    gatepane.data.only(v, ["header", "value", "basic_user"], "$place.hosts.$name")?
+    if gatepane.data.field_text(v, "basic_user") is .Some(user) {
+        if gatepane.data.names_of(v).len() > 1 || user.contains(":") { fail bad("$place.hosts.$name can only have basic_user alone, without a colon in it.") }
+        return Host { name: name.clone(), key_header: "Authorization", key_value: "", basic_user: .Some(user) }
+    }
+    let key_header = gatepane.data.need_text(v, "header", "$place.hosts.$name")?
+    if !gatepane.wire.is_token(std.bytes.of_str(key_header)) { fail bad("$place.hosts.$name.header isn't a header name.") }
+    let key_value = gatepane.data.need_text(v, "value", "$place.hosts.$name")?
+    if !key_value.contains("{key}") { fail bad("$place.hosts.$name.value has to contain {key}.") }
+    Host { name: name.clone(), key_header, key_value, basic_user: .None }
+}
+
+/// Reads `POST /v1/invoices?finalize=true`, or with the host if the package has several.
+///
+/// `v` has this as `route`, and what requests to it may contain. Files that it uses are added to `used`.
+priv fn read_route(v: std.json.Value, dir: str, hosts: Vec<Host>, action: str, mut used: Vec<str>) -> gatepane.rules.Route needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let place = "$action"
+    let text = gatepane.data.need_text(v, "route", "A route in $place")?
+    let wrong = bad("$place has the route \"$text\", which has to look like GET /v1/things/{id}.")
+    let space = text.find(" ") ?? 0
+    let method = text[0..space].clone()
+    let methods: Vec<str> = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "ANY"]
+    if !methods.contains(method) { fail bad("$place has the route \"$text\", which needs a method in upper case, or ANY.") }
+    let rest = text[space + 1..text.len()].clone()
+    let host = hosts[0].name.clone()
+    if rest.starts_with("https://") {
+        rest = rest[8..rest.len()].clone()
+        let slash = rest.find("/") ?? rest.len()
+        host = rest[0..slash].clone()
+        rest = rest[slash..rest.len()].clone()
+        let known = false
+        for h in hosts { if h.name == host { known = true } }
+        if !known { fail bad("$place has a route to $host, which isn't in service.yaml.") }
+    } else if hosts.len() > 1 {
+        fail bad("$place has the route \"$text\", which needs https:// and the host, since there are several.")
+    }
+    let at = rest.find("?") ?? rest.len()
+    let path = rest[0..at].clone()
+    if !path.starts_with("/") || path.contains("//") || path.contains(" ") || path.contains("%") || (path.len() > 1 && path.ends_with("/")) { fail wrong }
+    let parts = path[1..path.len()].clone().split("/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        let param = part.len() > 2 && part.starts_with("{") && part.ends_with("}") && !part[1..part.len() - 1].contains("{")
+        let rest_of_path = part == "**" && i + 1 == parts.len()
+        if !param && !rest_of_path && (part.contains("{") || part.contains("}") || part.contains("*")) { fail wrong }
+    }
+    let fixed = if at < rest.len() { gatepane.body.parse_form(rest[at + 1..rest.len()].clone())? } else { std.json.object().finish() }
+    if at < rest.len() && gatepane.data.names_of(fixed).is_empty() { fail wrong }
+
+    // Every route says what it accepts, so that nobody has to know what applies without it.
+    place = "$action, $text"
+    gatepane.data.only(v, ["route", "query", "body", "identified_by"], place)?
+    let .Some(asked) = v.get_view("query") else { fail bad("$place needs query: none, any or a schema file.") }
+    let query = match read_content(asked.to_owned(), dir, "$place, query", mut used)? {
+        .None => std.json.Value.Null,
+        .Any => std.json.Value.Bool { value: true },
+        .Schema { schema } => schema.clone(),
+    }
+    if query.is_object() && gatepane.data.field_text(query, "type") != Option.Some("object") { fail bad("$place, query has to be a schema of type object.") }
+
+    let body_kind: gatepane.rules.BodyKind = .None
+    let body: std.json.Value = std.json.Value.Null
+    let reading = method == "GET" || method == "HEAD"
+    if v.get_view("body") is .Some(found) {
+        if reading { fail bad("$place can't have a body.") }
+        match read_content(found.to_owned(), dir, "$place, body", mut used)? {
+            .None => (),
+            .Any => body_kind = .Any,
+            .Schema { schema } => {
+                body = schema.clone()
+                body_kind = .Schema
+            },
+        }
+    } else if !reading {
+        fail bad("$place needs body: none, any or a schema file.")
+    }
+
+    let marks = std.json.object()
+    for field in gatepane.data.texts_at(v, "identified_by") {
+        if !(body_kind is .Schema) { fail bad("$place is identified by $field, so it needs a schema for its body.") }
+        marks.push(field, fixed_at(body, field, place)?)
+    }
+    gatepane.rules.Route { method, host, path, fixed, query, body_kind, body, marks: marks.finish() }
+}
+
+priv const SCHEMA: str = ".schema.yaml"
+
+/// What a route says about its query or body.
+priv enum Content {
+    None,
+    Any,
+    Schema { schema: std.json.Value },
+}
+
+/// Reads `none`, `any` or the schema in a file such as `invoices.finalize.schema.yaml`. Every file belongs to
+/// one route, so that a change never affects another one.
+priv fn read_content(v: std.json.Value, dir: str, place: str, mut used: Vec<str>) -> Content needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let name = v.as_str() ?? ""
+    if name == "none" { return .None }
+    if name == "any" { return .Any }
+    let ok = name.len() > SCHEMA.len() && name.ends_with(SCHEMA)
+    if !ok || !is_plain(name[0..name.len() - SCHEMA.len()].clone(), "-_.") { fail bad("$place has to be none, any or a file next to it, such as invoices.finalize.schema.yaml.") }
+    if used.contains(name) { fail bad("$place uses $name, which already belongs to another route. Every route needs its own.") }
+    used.push(name.clone())
+    let schema = gatepane.data.read_yaml(std.path.join(std.path.join(dir, "actions"), name))?
+    gatepane.schema.verify(schema, place)?
+    .Schema { schema }
+}
+
+/// The value that the schema fixes at `path`. The field has to be required all the way.
+priv fn fixed_at(s: std.json.Value, path: str, place: str) -> std.json.Value fails { gatepane.data.Invalid } {
+    let cur = s.clone()
+    for part in path.split(".") {
+        let required = false
+        if cur.get_view("required") is .Some(.List { items }) { for item in items.view_of() { if gatepane.data.show(item) == part { required = true } } }
+        let props = gatepane.data.map_at(cur, "properties")
+        if !required || !(props.get_view(part) is .Some(_)) { fail bad("$place is identified by $path, so the schema has to describe and require it.") }
+        cur = gatepane.data.map_at(props, part)
+    }
+    if cur.get_view("const") is .Some(value) { value.to_owned() } else { fail bad("$place is identified by $path, so it needs a const in the schema.") }
+}
+
+priv fn read_action(path: str, name: str, dir: str, hosts: Vec<Host>, place: str, mut used: Vec<str>) -> gatepane.rules.Action needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let v = gatepane.data.read_yaml(path)?
+    gatepane.data.only(v, ["text", "details", "summary", "routes"], place)?
+    let routes: Vec<gatepane.rules.Route> = []
+    if v.get_view("routes") is .Some(listed) {
+        if !listed.is_array() { fail bad("$place.routes has to be a list.") }
+        if listed is .List { items } { for item in items.view_of() { routes.push(read_route(item, dir, hosts, place, mut used)?) } }
+    }
+    if routes.is_empty() { fail bad("$place has no routes.") }
+    gatepane.rules.Action {
+        name: name.clone(),
+        text: gatepane.data.need_text(v, "text", place)?,
+        details: gatepane.data.text_or(v, "details", ""),
+        summary: gatepane.data.text_or(v, "summary", ""),
+        routes,
+    }
+}
+
+/// Whether `name` only has a-z, 0-9 and `more`.
+priv fn is_plain(name: str, more: str) -> bool {
+    for b in std.bytes.of_str(name) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        for other in std.bytes.of_str(more) { if b == other { ok = true } }
+        if !ok { return false }
+    }
+    !name.is_empty()
+}
+
+priv fn read_package(dir: str, name: str) -> Package needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let place = "package $name"
+    if !is_plain(name, "-") || name == "new" || name == "secrets" { fail bad("$place can't have this name. It may only contain a-z, 0-9 and -.") }
+    // A file in the wrong place would be missing without anybody noticing.
+    let expected: Vec<str> = ["service.yaml", "actions", "README.md"]
+    for file in std.sys.Fs.list(dir) catch { _ => fail bad("$dir can't be read.") } {
+        if !file.name.starts_with(".") && !expected.contains(file.name) { fail bad("$place has the unknown file ${file.name}.") }
+    }
+    let v = gatepane.data.read_yaml(std.path.join(dir, "service.yaml"))?
+    gatepane.data.only(v, ["title", "description", "docs", "hosts", "strip"], place)?
+    let hosts: Vec<Host> = []
+    let listed = gatepane.data.map_at(v, "hosts")
+    for host in gatepane.data.names_of(listed) { hosts.push(read_host(host, gatepane.data.map_at(listed, host), place)?) }
+    if hosts.is_empty() { fail bad("$place has no hosts.") }
+
+    let actions: Vec<gatepane.rules.Action> = []
+    let folder = std.path.join(dir, "actions")
+    let schemas: Vec<str> = []
+    let used: Vec<str> = []
+    for file in std.sys.Fs.list(folder) catch { _ => fail bad("$folder can't be read.") } {
+        if file.name.starts_with(".") { continue }
+        if file.name.ends_with(SCHEMA) {
+            schemas.push(file.name.clone())
+            continue
+        }
+        let action = if file.name.ends_with(".yaml") { file.name[0..file.name.len() - 5].clone() } else { "" }
+        if !is_plain(action, "-_.") { fail bad("$place has the action file ${file.name}, which has to look like things.view.yaml.") }
+        actions.push(read_action(std.path.join(folder, file.name), action, dir, hosts, "$place, $action", mut used)?)
+    }
+    if actions.is_empty() { fail bad("$place has no actions.") }
+    for name in schemas { if !used.contains(name) { fail bad("$place has the schema $name, which no route uses.") } }
+    Package {
+        name: name.clone(),
+        title: gatepane.data.text_or(v, "title", name),
+        hosts,
+        description: gatepane.data.text_or(v, "description", ""),
+        docs: gatepane.data.text_or(v, "docs", ""),
+        strip: gatepane.data.texts_at(v, "strip"),
+        actions,
+    }
+}
+
+/// Reads all packages in `dir`, sorted by name.
+pub fn load(dir: str) -> Vec<Package> needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let out: Vec<Package> = []
+    for file in std.sys.Fs.list(dir) catch { _ => fail bad("$dir can't be read.") } {
+        if file.name.starts_with(".") { continue }
+        out.push(read_package(std.path.join(dir, file.name), file.name)?)
+    }
+    if out.is_empty() { fail bad("There are no packages in $dir.") }
+    out
+}

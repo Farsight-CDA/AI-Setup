@@ -1,0 +1,15 @@
+{
+  "private": true,
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "npm run check && node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3"
+  },
+  "dependencies": {
+    "pdfjs-dist": "6.5.438",
+    "tailwindcss": "4.3.5"
+  }
+}

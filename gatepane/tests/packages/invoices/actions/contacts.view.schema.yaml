@@ -1,0 +1,9 @@
+type: object
+additionalProperties: false
+properties:
+  page:
+    type: integer
+    minimum: 0
+  name:
+    type: string
+    maxLength: 100

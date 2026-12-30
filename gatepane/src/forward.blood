@@ -1,0 +1,166 @@
+/// Sends requests to services and other hosts. This is the only place that uses a key.
+namespace gatepane.forward
+
+/// How far a request got. Nothing is ever sent a second time.
+@derive(Copy, Eq, Show)
+pub enum Failure {
+    /// The service couldn't be reached, so it got nothing.
+    NotSent,
+    /// It got some or all of the request, but there's no complete answer.
+    Unknown,
+}
+
+/// Removes everything that only concerns the way to Gatepane, or that could be a credential.
+pub fn clean_headers(headers: Vec<gatepane.wire.Header>, package: gatepane.packages.Package, host: gatepane.packages.Host) -> Vec<gatepane.wire.Header> {
+    let kept: Vec<gatepane.wire.Header> = []
+    for h in gatepane.wire.drop_hop_headers(headers) {
+        let name = gatepane.wire.lower(h.name)
+        if name == "host" || name == "expect" || name == "authorization" || name == "cookie" || name.starts_with("proxy-") { continue }
+        if gatepane.wire.same(name, host.key_header) { continue }
+        let removed = false
+        for extra in package.strip { if gatepane.wire.same(name, extra) { removed = true } }
+        if !removed { kept.push(h.clone()) }
+    }
+    kept
+}
+
+/// Opens a connection to a host and proves that it's the right one. In tests, `upstreams` leads to another address.
+pub fn connect(app: gatepane.app.App, host: str, port: u16) -> gatepane.conn.Conn
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { Failure }
+{
+    let replaced: Option<gatepane.app.Upstream> = .None
+    for other in app.upstreams { if other.host == host { replaced = .Some(other.clone()) } }
+    let addrs: Vec<std.sys.SocketAddr> = if replaced is .Some(other) {
+        [std.sys.SocketAddr.parse(other.address) catch { _ => fail .NotSent }]
+    } else {
+        let hosts = std.sys.Dns.resolve(host) catch { _ => fail .NotSent }
+        std.sys.SocketAddr.from_dns(hosts, port) catch { _ => fail .NotSent }
+    }
+    let name = tls.ServerName.parse(host) catch { _ => fail .NotSent }
+    let roots: tls.TrustStore = if replaced is .Some(other) { other.roots.clone() } else { app.roots.clone() }
+    let plain = gatepane.conn.dial(addrs, gatepane.app.DIAL_SECONDS) catch { _ => fail .NotSent }
+    let client = tls.Client.from_config(tls.ClientConfig { server_name: name, roots, alpn: ["http/1.1"] })
+    defer client.close()
+    match (try plain.start_tls(client, gatepane.app.HANDSHAKE)) {
+        .Ok(c) => c,
+        .Err(_) => fail .NotSent,
+    }
+}
+
+/// The head of a request to a service, with the key.
+pub fn service_head(host: str, key: gatepane.wire.Header, method: str, target: str, headers: Vec<gatepane.wire.Header>, framing: gatepane.wire.Framing) -> std.bytes.Bytes {
+    let all: Vec<gatepane.wire.Header> = [gatepane.app.header("Host", host)]
+    for h in headers { all.push(h.clone()) }
+    all.push(key.clone())
+    push_framing(mut all, framing, method)
+    all.push(gatepane.app.header("Connection", "close"))
+    gatepane.wire.head_bytes("$method $target HTTP/1.1", all)
+}
+
+pub fn push_framing(mut headers: Vec<gatepane.wire.Header>, framing: gatepane.wire.Framing, method: str) {
+    match framing {
+        .Length { bytes } => headers.push(gatepane.app.header("Content-Length", "$bytes")),
+        .Chunked => headers.push(gatepane.app.header("Transfer-Encoding", "chunked")),
+        _ => if method == "POST" || method == "PUT" || method == "PATCH" { headers.push(gatepane.app.header("Content-Length", "0")) },
+    }
+}
+
+/// Passes a request body on while it arrives. The error says which side failed.
+pub fn stream_body(mut from: gatepane.conn.Conn, mut to: gatepane.conn.Conn, framing: gatepane.wire.Framing) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { gatepane.wire.Problem }
+{
+    let body = gatepane.wire.Body.of(framing)
+    let chunked = framing is .Chunked
+    while !body.done {
+        let piece = std.bytes.Bytes.new()
+        body.next(mut from, mut piece, true, gatepane.app.from_now(gatepane.app.IDLE))?
+        if (try gatepane.wire.write_piece(mut to, piece.view_of(), chunked, gatepane.app.from_now(gatepane.app.IDLE))) is .Err(_) { return false }
+    }
+    (try gatepane.wire.write_end(mut to, chunked, gatepane.app.from_now(gatepane.app.IDLE))) is .Ok(_)
+}
+
+/// Passes an answer on while it arrives. True means that `client` can be used again.
+pub fn relay_reply(mut up: gatepane.conn.Conn, mut client: gatepane.conn.Conn, reply: gatepane.wire.Reply, method: str, modern: bool, close: bool) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let headers: Vec<gatepane.wire.Header> = []
+    for h in gatepane.wire.drop_hop_headers(reply.headers) {
+        if !gatepane.wire.same(h.name, "Gatepane") && !gatepane.wire.same(h.name, "Gatepane-Request") { headers.push(h.clone()) }
+    }
+    let open_end = reply.framing is .Chunked | .UntilClose
+    let chunked = open_end && modern
+    let last = close || (open_end && !modern)
+    match reply.framing {
+        .Length { bytes } => headers.push(gatepane.app.header("Content-Length", "$bytes")),
+        .None => {
+            if method == "HEAD" || reply.status == 304 {
+                if gatepane.wire.find_header(reply.headers, "Content-Length") is .Some(length) { headers.push(gatepane.app.header("Content-Length", length)) }
+            } else if reply.status != 204 {
+                headers.push(gatepane.app.header("Content-Length", "0"))
+            }
+        },
+        _ => if chunked { headers.push(gatepane.app.header("Transfer-Encoding", "chunked")) },
+    }
+    if last { headers.push(gatepane.app.header("Connection", "close")) }
+    let head = gatepane.wire.head_bytes("HTTP/1.1 ${reply.status} ${gatepane.wire.reason(reply.status)}", headers)
+    if (try client.write_all(head.view_of(), gatepane.app.from_now(gatepane.app.IDLE))) is .Err(_) { return false }
+    let body = gatepane.wire.Body.of(reply.framing)
+    while !body.done {
+        let piece = std.bytes.Bytes.new()
+        if (try body.next(mut up, mut piece, false, gatepane.app.from_now(gatepane.app.IDLE))) is .Err(_) { return false }
+        if (try gatepane.wire.write_piece(mut client, piece.view_of(), chunked, gatepane.app.from_now(gatepane.app.IDLE))) is .Err(_) { return false }
+    }
+    if (try gatepane.wire.write_end(mut client, chunked, gatepane.app.from_now(gatepane.app.IDLE))) is .Err(_) { return false }
+    !last
+}
+
+/// Sends an approved request, once, and reads the whole answer. What was allowed when it was asked has to
+/// be possible now, too.
+pub fn send_approved(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, entry: gatepane.store.Entry) -> gatepane.store.Answer
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { Failure }
+{
+    let .Some(service) = gatepane.store.service_named(shelf, entry.service) else { fail .NotSent }
+    let package = app.config.packages[service.package]
+    if service.then_for(package, entry.action) is .Deny { fail .NotSent }
+    let .Some(at) = package.find_host(entry.host) else { fail .NotSent }
+    let .Some(key) = app.config.key_named(service.key) else { fail .NotSent }
+    let c = connect(app, app.config.packages[service.package].hosts[at].name, 443)?
+    defer c.close()
+    let size = entry.message.body.len()
+    let framing: gatepane.wire.Framing = if size == 0 { .None } else { .Length { bytes: size } }
+    let out = service_head(entry.host, key.header_for(package.hosts[at]), entry.message.method, entry.message.target, entry.message.headers, framing)
+    out.push_bytes(entry.message.body.view_of())
+    // From here on the service may have got the request, whatever goes wrong.
+    let _ = try c.write_all(out.view_of(), gatepane.app.from_now(gatepane.app.IDLE))
+    let reply = gatepane.wire.read_reply(mut c, entry.message.method, gatepane.app.from_now(gatepane.app.IDLE)) catch { _ => fail .Unknown }
+    let headers: Vec<gatepane.wire.Header> = []
+    for h in gatepane.wire.drop_hop_headers(reply.headers) {
+        if !gatepane.wire.same(h.name, "Gatepane") && !gatepane.wire.same(h.name, "Gatepane-Request") { headers.push(h.clone()) }
+    }
+    let body = gatepane.wire.read_all(mut c, reply.framing, gatepane.app.MAX_ANSWER, false, gatepane.app.IDLE) catch { _ => fail .Unknown }
+    match body {
+        .Some(data) => gatepane.store.Answer { status: reply.status, headers, body: data.clone(), too_large: false },
+        .None => gatepane.store.Answer { status: reply.status, headers: [], body: std.bytes.Bytes.new(), too_large: true },
+    }
+}
+
+/// Sends approved requests, one after the other, forever. Several of these run at once.
+pub fn run_sender(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio }
+{
+    let keep = app.config.keep_seconds
+    while true {
+        if gatepane.store.take(shelf, keep) is .Some(entry) {
+            let (state, answer): (gatepane.store.State, Option<gatepane.store.Answer>) = match (try send_approved(app, shelf, entry)) {
+                .Ok(found) => (.Answered, .Some(found.clone())),
+                .Err(.NotSent) => (.NotSent, .None),
+                .Err(.Unknown) => (.OutcomeUnknown, .None),
+            }
+            let status = if answer is .Some(found) { found.status } else { 0 }
+            gatepane.app.log("", entry.service, entry.message.method, entry.message.target, "approved:${state.name()}", status)
+            gatepane.store.finish(shelf, entry.id, state, move answer, keep)
+        } else {
+            std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+        }
+    }
+}

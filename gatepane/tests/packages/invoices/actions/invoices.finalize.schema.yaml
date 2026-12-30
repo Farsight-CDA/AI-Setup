@@ -1,0 +1,47 @@
+type: object
+additionalProperties: false
+required: [voucherDate, address, lineItems]
+properties:
+  voucherDate:
+    type: string
+    pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
+  title:
+    type: string
+    maxLength: 100
+  introduction:
+    type: string
+    maxLength: 1000
+  address:
+    type: object
+    additionalProperties: false
+    required: [name]
+    properties:
+      contactId:
+        type: string
+        maxLength: 64
+      name:
+        type: string
+        maxLength: 200
+  totalNetAmount:
+    type: number
+    minimum: 0
+    maximum: 50000
+  lineItems:
+    type: array
+    minItems: 1
+    maxItems: 50
+    items:
+      type: object
+      additionalProperties: false
+      required: [name, quantity, netAmount]
+      properties:
+        name:
+          type: string
+          maxLength: 200
+        quantity:
+          type: number
+          exclusiveMinimum: 0
+        netAmount:
+          type: number
+          minimum: 0
+          maximum: 10000
