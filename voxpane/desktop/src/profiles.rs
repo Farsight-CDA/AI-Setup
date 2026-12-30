@@ -12,7 +12,6 @@ pub struct Profiles {
 pub struct Profile {
     pub id: String,
     pub name: String,
-    pub local: bool,
     pub model: String,
     #[serde(default)]
     pub listening_model: String,
@@ -32,26 +31,6 @@ pub fn name(input: &str, fallback: &str) -> Result<String> {
 }
 
 impl Profiles {
-    /// This computer is always available. Returns whether anything changed.
-    pub fn include_local(&mut self) -> bool {
-        const NAME: &str = "This computer";
-        let index = self.entries.iter().position(|p| p.local);
-        if index == Some(0) && self.entries[0].name == NAME {
-            return false;
-        }
-        let mut local = index.map_or_else(
-            || Profile {
-                id: uuid::Uuid::new_v4().to_string(),
-                local: true,
-                ..Default::default()
-            },
-            |i| self.entries.remove(i),
-        );
-        local.name = NAME.into();
-        self.entries.insert(0, local);
-        true
-    }
-
     pub fn get(&self, id: &str) -> Result<&Profile> {
         self.entries
             .iter()
@@ -66,7 +45,6 @@ impl Profiles {
             !profile.id.is_empty() && !self.entries.iter().any(|p| p.id == profile.id),
             "Invalid or duplicate connection ID"
         );
-        ensure!(!profile.local, "This computer is always available");
         self.entries.push(profile);
         Ok(())
     }
@@ -85,13 +63,12 @@ impl Profiles {
             .iter_mut()
             .find(|p| p.id == id)
             .context("Unknown connection")?;
-        ensure!(!profile.local, "This computer keeps its name");
         profile.name = name(input, "")?;
         Ok(())
     }
 
     pub fn remove(&mut self, id: &str) -> Result<()> {
-        ensure!(!self.get(id)?.local, "This computer is always available");
+        self.get(id)?;
         self.entries.retain(|p| p.id != id);
         if self.selected == id {
             self.selected.clear();

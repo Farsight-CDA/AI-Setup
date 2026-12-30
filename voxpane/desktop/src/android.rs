@@ -285,7 +285,7 @@ impl Connection {
                         () = &mut cancelled => return Ok(Value::Null),
                         result = client::redeem(link) => result?,
                     };
-                    let api = Client::authenticated(server.clone(), &token, false)?;
+                    let api = Client::authenticated(server.clone(), &token)?;
                     // Without an ID, the link adds a new connection.
                     let id = match input["id"].as_str() {
                         Some(id) if !id.is_empty() => id.to_owned(),
@@ -319,7 +319,7 @@ impl Connection {
                     let token = zeroize::Zeroizing::new(
                         saved["token"].as_str().context("Pair again")?.to_owned(),
                     );
-                    let api = Client::authenticated(server.into(), &token, false)?;
+                    let api = Client::authenticated(server.into(), &token)?;
                     (id.to_owned(), server.to_owned(), api, catalog, token)
                 };
                 // Keep the previous connection intact until the destination is usable.
@@ -354,7 +354,7 @@ impl Connection {
                 // The saved list can't be read with the new credentials of a pairing.
                 let renewed = op == "pair";
                 let mut sessions =
-                    sessions::Sessions::load(app, &profile, Some(&token), saved && !renewed)?;
+                    sessions::Sessions::load(app, &profile, &token, saved && !renewed)?;
                 if renewed && profile == self.profile {
                     sessions.ids = self.sessions.ids.clone();
                 }

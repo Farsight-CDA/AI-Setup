@@ -4,10 +4,10 @@ use crate::{
     state, tray, update, windows,
 };
 use anyhow::{bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use std::{fs, path::PathBuf, time::Instant};
-use tauri::{AppHandle, Manager, Url};
+use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
 pub struct Connections {
@@ -58,7 +58,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn new(id: String, local: bool, error: &anyhow::Error, server: Option<String>) -> Self {
+    fn new(id: String, error: &anyhow::Error, server: Option<String>) -> Self {
         let models = error.downcast_ref::<ModelFailure>().cloned();
         let http = error.downcast_ref::<reqwest::Error>();
         let code = models
@@ -77,8 +77,6 @@ impl Failure {
             } else {
                 "models"
             }
-        } else if local {
-            "local"
         } else if http.is_some() {
             "offline"
         } else {
@@ -135,7 +133,6 @@ fn retrying(app: &AppHandle, delay: Option<std::time::Duration>) {
 pub struct Session {
     pub sessions: crate::sessions::Sessions,
     pub id: String,
-    pub local: bool,
     pub session_only: bool,
     pub server: Option<String>,
     pub saved: bool,
@@ -209,82 +206,19 @@ pub fn save_model(app: &AppHandle, model: &str, listening: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn select(app: &AppHandle, id: String) {
+pub fn disconnect(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let Some(_activity) = update::Activity::begin(&app) else {
             return;
         };
-        let op = if id.is_empty() {
-            "disconnect"
-        } else {
-            "select"
-        };
-        if let Err(e) = connect(&app, op, &serde_json::json!({"id":id})).await {
-            let (failed, active) = {
-                let s = state(&app);
-                let failure = s.progress.failure.as_ref();
-                (failure.is_some_and(|f| f.id == id), s.connection.active)
-            };
-            // The status describes a failed connection, unless another one is still active.
-            if !failed {
-                crate::notice(&app, &e.to_string());
-            } else if active {
-                crate::windows::settings_page(&app, "connections");
-            }
+        if let Err(e) = connect(&app, "disconnect", &Value::Null).await {
+            crate::notice(&app, &e.to_string());
         }
     });
 }
 
 use crate::client::redeem;
-
-#[derive(Deserialize)]
-struct Registration {
-    url: String,
-    pid: u32,
-    version: String,
-    password: String,
-}
-
-fn registration() -> Result<Registration> {
-    let root = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| dirs::home_dir().map(|home| home.join(".local/state")))
-        .context("Cannot locate the OpenCode state directory")?;
-    let bytes = Zeroizing::new(
-        fs::read(root.join("opencode/service.json"))
-            .context("Local OpenCode unavailable. Start OpenCode and connect again.")?,
-    );
-    serde_json::from_slice(&bytes).context("Invalid OpenCode service registration")
-}
-
-fn loopback(text: &str) -> Result<String> {
-    let url = Url::parse(text.trim())?;
-    ensure!(
-        url.scheme() == "http"
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path() == "/"
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && matches!(
-                url.host_str(),
-                Some("127.0.0.1" | "0.0.0.0" | "localhost" | "[::1]" | "[::]")
-            ),
-        "Expected a local OpenCode service"
-    );
-    let host = if url.host_str().unwrap().starts_with('[') {
-        "[::1]"
-    } else {
-        "127.0.0.1"
-    };
-    Ok(format!(
-        "http://{host}:{}",
-        url.port_or_known_default()
-            .context("Missing service port")?
-    ))
-}
 
 pub fn setup(app: &AppHandle) -> Result<bool> {
     let path = app.path().app_config_dir()?.join("connection.json");
@@ -293,40 +227,22 @@ pub fn setup(app: &AppHandle) -> Result<bool> {
     if index.try_exists()? {
         profiles = serde_json::from_slice(&fs::read(index)?)?;
     } else if path.try_exists()? {
-        let local = fs::read(&path)? == br#""local""#;
         profiles.entries.push(Profile {
             id: "primary".into(),
-            name: if local { "Local" } else { "Remote" }.into(),
-            local,
+            name: "Remote".into(),
             model: state(app).prefs.model.clone(),
             ..Default::default()
         });
         profiles.selected = "primary".into();
     }
     let first = profiles.entries.is_empty();
-    let changed = profiles.include_local();
-    if first {
-        profiles.selected = profiles.entries[0].id.clone();
-    }
-    let local = profiles
-        .get(&profiles.selected)
-        .ok()
-        .filter(|p| p.local)
-        .map(|p| p.id.clone());
-    let config = Connections {
+    app.manage(Connections {
         path,
         operation: Default::default(),
         redeemed: Default::default(),
-    };
-    if changed {
-        profiles.store(&config)?;
-    }
-    app.manage(config);
+    });
     state(app).profiles = profiles;
     tray::refresh(app);
-    if let Some(id) = local {
-        select(app, id);
-    }
     Ok(first)
 }
 
@@ -471,7 +387,6 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
                 profiles.add(Profile {
                     id: id.clone(),
                     name: label,
-                    local: false,
                     model: s.prefs.model.clone(),
                     listening_model: s.listening_model.clone(),
                     accepted: s.connection.accepted.clone(),
@@ -501,11 +416,6 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
         "pair" | "disconnect" => None,
         _ => bail!("Unknown connection action"),
     };
-    let local_target = target.as_ref().is_some_and(|p| p.local);
-    ensure!(
-        op != "pair" || !local_target,
-        "Expected a remote connection"
-    );
     let accepted = value["accepted"]
         .as_str()
         .or(target.as_ref().map(|p| p.accepted.as_str()))
@@ -536,44 +446,29 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
             windows::notify_cards(app);
         }
         let prepare = async {
-            let mut registration = local_target.then(registration).transpose()?;
-            let (server, token) = if let Some(info) = registration.as_mut() {
-                let password = Zeroizing::new(std::mem::take(&mut info.password));
-                ensure!(!password.is_empty(), "Missing local service password");
-                (loopback(&info.url)?, password)
-            } else {
-                match op {
-                    "pair" => {
-                        let link = value["link"].as_str().context("Missing pairing link")?;
-                        tokio::select! {
-                            biased;
-                            _ = &mut cancelled => return Ok(None),
-                            result = config.redeem(link) => result?,
-                        }
+            let (server, token) = match op {
+                "pair" => {
+                    let link = value["link"].as_str().context("Missing pairing link")?;
+                    tokio::select! {
+                        biased;
+                        _ = &mut cancelled => return Ok(None),
+                        result = config.redeem(link) => result?,
                     }
-                    #[cfg(windows)]
-                    "select" => {
-                        let hwnd = settings_hwnd(app)?;
-                        let vault: crate::vault::Vault =
-                            serde_json::from_slice(&fs::read(config.slot(id)?)?)?;
-                        tauri::async_runtime::spawn_blocking(move || {
-                            vault.open(&crate::passkey::Windows(hwnd))
-                        })
-                        .await??
-                    }
-                    _ => bail!("Unsupported connection option"),
                 }
+                #[cfg(windows)]
+                "select" => {
+                    let hwnd = settings_hwnd(app)?;
+                    let vault: crate::vault::Vault =
+                        serde_json::from_slice(&fs::read(config.slot(id)?)?)?;
+                    tauri::async_runtime::spawn_blocking(move || {
+                        vault.open(&crate::passkey::Windows(hwnd))
+                    })
+                    .await??
+                }
+                _ => bail!("Unsupported connection option"),
             };
             origin = Some(server.clone());
-            let api = Client::authenticated(server.clone(), &token, local_target)?;
-            let load = async {
-                if let Some(info) = registration {
-                    api.verify_service(info.pid, &info.version).await?;
-                }
-                api.load_models(&accepted, |delay| retrying(app, delay))
-                    .await
-                    .map_err(anyhow::Error::from)
-            };
+            let api = Client::authenticated(server.clone(), &token)?;
             // Do not cancel a passkey dialog, or a switch after committing the selection.
             if op == "select" {
                 if let Some(p) = &mut state(app).progress.pending {
@@ -584,18 +479,14 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
             let catalog = tokio::select! {
                 biased;
                 _ = &mut cancelled => return Ok(None),
-                result = load => result?,
+                result = api.load_models(&accepted, |delay| retrying(app, delay)) => result?,
             };
             let profile = target
                 .as_ref()
                 .map(|p| p.id.clone())
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let mut sessions = crate::sessions::Sessions::load(
-                app,
-                &profile,
-                (!local_target).then_some(token.as_str()),
-                op != "pair",
-            )?;
+            let mut sessions =
+                crate::sessions::Sessions::load(app, &profile, &token, op != "pair")?;
             if op == "pair" {
                 // The saved list can't be read with the new credentials.
                 let s = state(app);
@@ -608,7 +499,6 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
                 Session {
                     id: profile,
                     sessions,
-                    local: local_target,
                     session_only: false,
                     server: Some(server),
                     active: true,
@@ -631,7 +521,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
             Ok(next) => next,
             Err(error) => {
                 let redeemed = origin.is_some();
-                let failure = Failure::new(id.into(), local_target, &error, origin);
+                let failure = Failure::new(id.into(), &error, origin);
                 let progress = &mut state(app).progress;
                 if op == "select" {
                     progress.failure = Some(failure);
@@ -719,7 +609,6 @@ pub fn disconnected(app: &AppHandle, error: &anyhow::Error) {
         s.connection.active = false;
         s.progress.failure = Some(Failure::new(
             s.connection.id.clone(),
-            s.connection.local,
             error,
             s.connection.server.clone(),
         ));

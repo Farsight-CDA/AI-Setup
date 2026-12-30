@@ -1,4 +1,4 @@
-//! Only IDs, newest first. Remote lists are readable after unlocking the profile.
+//! Only IDs, newest first. The lists are readable after unlocking the profile.
 use anyhow::{ensure, Context, Result};
 use ring::{
     aead, hkdf,
@@ -36,7 +36,7 @@ pub fn forget(app: &AppHandle, profile: &str) -> Result<()> {
 }
 
 impl Sessions {
-    pub fn load(app: &AppHandle, profile: &str, token: Option<&str>, saved: bool) -> Result<Self> {
+    pub fn load(app: &AppHandle, profile: &str, token: &str, saved: bool) -> Result<Self> {
         let mut list = Self::new(profile, token)?;
         if saved {
             let file = path(app, profile)?;
@@ -55,35 +55,32 @@ impl Sessions {
         Ok(list)
     }
 
-    fn new(profile: &str, token: Option<&str>) -> Result<Self> {
-        let mut list = Self::default();
-        if let Some(token) = token {
-            let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, profile.as_bytes());
-            let secret = salt.extract(token.as_bytes());
-            let key = secret
-                .expand(&[b"Voxpane open sessions v1"], &aead::AES_256_GCM)
-                .ok()
-                .context("Cannot derive session key")?;
-            list.key = Some(aead::LessSafeKey::new(key.into()));
-        }
-        Ok(list)
+    fn new(profile: &str, token: &str) -> Result<Self> {
+        let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, profile.as_bytes());
+        let secret = salt.extract(token.as_bytes());
+        let key = secret
+            .expand(&[b"Voxpane open sessions v1"], &aead::AES_256_GCM)
+            .ok()
+            .context("Cannot derive session key")?;
+        Ok(Self {
+            key: Some(aead::LessSafeKey::new(key.into())),
+            ..Default::default()
+        })
     }
 
     fn read(&self, file: &Path) -> Result<Vec<String>> {
         let mut bytes = fs::read(file)?;
-        let plain = if let Some(key) = &self.key {
-            ensure!(bytes.len() >= 12, "Invalid session list");
-            let (nonce, data) = bytes.split_at_mut(12);
-            key.open_in_place(
+        let key = self.key.as_ref().context("Missing session key")?;
+        ensure!(bytes.len() >= 12, "Invalid session list");
+        let (nonce, data) = bytes.split_at_mut(12);
+        let plain = key
+            .open_in_place(
                 aead::Nonce::try_assume_unique_for_key(nonce).unwrap(),
                 aead::Aad::empty(),
                 data,
             )
             .ok()
-            .context("Cannot unlock session list")?
-        } else {
-            &mut bytes[..]
-        };
+            .context("Cannot unlock session list")?;
         let ids: Vec<String> = serde_json::from_slice(plain)?;
         ensure!(
             ids.iter().all(|id| crate::response::id(id, "ses_")),
@@ -111,21 +108,20 @@ impl Sessions {
         fs::create_dir_all(dir)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         let mut data = serde_json::to_vec(&self.ids)?;
-        if let Some(key) = &self.key {
-            let mut nonce = [0; 12];
-            SystemRandom::new()
-                .fill(&mut nonce)
-                .ok()
-                .context("No random source")?;
-            key.seal_in_place_append_tag(
-                aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::empty(),
-                &mut data,
-            )
+        let key = self.key.as_ref().context("Missing session key")?;
+        let mut nonce = [0; 12];
+        SystemRandom::new()
+            .fill(&mut nonce)
             .ok()
-            .context("Cannot protect session list")?;
-            temp.write_all(&nonce)?;
-        }
+            .context("No random source")?;
+        key.seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::empty(),
+            &mut data,
+        )
+        .ok()
+        .context("Cannot protect session list")?;
+        temp.write_all(&nonce)?;
         temp.write_all(&data)?;
         temp.persist(file)?;
         Ok(())

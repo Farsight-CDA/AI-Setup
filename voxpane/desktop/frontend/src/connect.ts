@@ -25,7 +25,6 @@ export interface Failure {
 }
 export interface Target {
   name: string
-  local?: boolean
 }
 export interface Problem {
   icon: string
@@ -85,12 +84,9 @@ export function problem(target: Target, failure: Failure): Problem {
       : { icon: "plug", title: "Update the devbox", versions, fix: "retry", accept }
   }
   if (failure.kind === "denied" || models?.status === 401 || models?.status === 403) {
-    return target.local ? { icon: "locked", title: "Access denied", fix: "retry" }
-      : { icon: "locked", title: `${target.name} needs a new link`, fix: "pair" }
+    return { icon: "locked", title: `${target.name} needs a new link`, fix: "pair" }
   }
-  const network = failure.kind === "offline" || models?.network
-  if (target.local && (network || failure.kind === "local")) return { icon: "local", title: "OpenCode isn’t running", fix: "retry" }
-  if (network) return { icon: "offline", title: `Can’t reach ${target.name}`, fix: "retry" }
+  if (failure.kind === "offline" || models?.network) return { icon: "offline", title: `Can’t reach ${target.name}`, fix: "retry" }
   return { icon: "models", title: `Can’t open ${target.name}`, hint: failure.detail, fix: "retry" }
 }
 

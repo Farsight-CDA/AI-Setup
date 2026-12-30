@@ -43,12 +43,11 @@ export interface Settings extends Snapshot {
   switchTo?: string | null
   connectionId: string
   profiles: {
-    entries: { id: string; name: string; local: boolean; model: string }[]
+    entries: { id: string; name: string; model: string }[]
     selected: string
   }
   settings: Preferences
   windows: boolean
-  local: boolean
   sessionOnly: boolean
   server: string | null
   saved: boolean

@@ -3,7 +3,6 @@ const paths: Record<string, string> = {
   connecting: "M21 12a9 9 0 1 1-9-9",
   retry: "M3 11a9 9 0 1 1 2.4 7.3M3 4v7h7",
   offline: "M2 2l20 20M9 5a16 16 0 0 1 13 3M2 8l3-2M5 12l4-2M15 10l4 2M8 16a7 7 0 0 1 7 0M12 20h.1",
-  local: "M2 4h20v14H2zM12 18v3M8 21h8",
   server: "M3 4h18v7H3zM3 13h18v7H3zM7 7.5h.1M7 16.5h.1",
   locked: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
   denied: "M5.7 5.7l12.6 12.6M12 21a9 9 0 1 1 .01 0",

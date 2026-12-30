@@ -1,7 +1,7 @@
 import type { TrayStatus } from "./ipc"
 import { icon } from "./statusIcon"
 
-type Menu = { tray: TrayStatus; notice?: string; profiles: { id: string; name: string; local: boolean }[] }
+type Menu = { tray: TrayStatus; notice?: string; profiles: { id: string; name: string }[] }
 const ipc = window.__TAURI_INTERNALS__
 const button = (id: string) => document.getElementById(id) as HTMLButtonElement
 const main = document.querySelector("main")!
@@ -46,7 +46,7 @@ window.refresh = async () => {
     row.setAttribute("role", "menuitem")
     const name = document.createElement("span")
     name.textContent = row.title = p.name
-    row.append(icon(p.local ? "local" : "server"), name)
+    row.append(icon("server"), name)
     row.disabled = t.switching || t.recording
     row.onclick = () => run("switch", p.id)
     return row

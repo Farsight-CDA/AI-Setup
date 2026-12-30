@@ -539,7 +539,7 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 impl Client {
-    pub fn authenticated(server: String, password: &str, local: bool) -> Result<Self> {
+    pub fn authenticated(server: String, password: &str) -> Result<Self> {
         let mut value = header::HeaderValue::from_str(&format!(
             "Basic {}",
             STANDARD.encode(format!("opencode:{password}"))
@@ -548,17 +548,13 @@ impl Client {
         let mut headers = header::HeaderMap::new();
         headers.insert(header::AUTHORIZATION, value);
         let builder = || {
-            let builder = reqwest::Client::builder();
-            if local {
-                builder.no_proxy()
-            } else {
-                builder.https_only(true)
-            }
-            .redirect(reqwest::redirect::Policy::none())
-            .default_headers(headers.clone())
-            .connect_timeout(Duration::from_secs(10))
-            // Waiting for news should not keep a phone's radio busy.
-            .tcp_keepalive(Duration::from_secs(30))
+            reqwest::Client::builder()
+                .https_only(!cfg!(test))
+                .redirect(reqwest::redirect::Policy::none())
+                .default_headers(headers.clone())
+                .connect_timeout(Duration::from_secs(10))
+                // Waiting for news should not keep a phone's radio busy.
+                .tcp_keepalive(Duration::from_secs(30))
         };
         Ok(Self {
             http: builder().build()?,
@@ -568,23 +564,6 @@ impl Client {
             speed: Arc::new(AtomicUsize::new(100_000)),
             uploads: Default::default(),
         })
-    }
-    pub async fn verify_service(&self, pid: u32, version: &str) -> Result<()> {
-        let info = self
-            .http
-            .get(format!("{}/api/info", self.server))
-            .timeout(Duration::from_secs(3))
-            .send()
-            .await
-            .context("Local OpenCode unavailable")?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
-        ensure!(
-            info["pid"] == pid && info["version"] == version,
-            "Local OpenCode registration is stale. Connect again after OpenCode starts."
-        );
-        Ok(())
     }
     fn post(&self, path: &str) -> RequestBuilder {
         self.http

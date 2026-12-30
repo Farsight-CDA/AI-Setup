@@ -34,7 +34,6 @@ pub fn status(s: &State) -> Status<'_> {
     } else if !p.last.is_empty() {
         &p.last
     } else {
-        // This computer is always the first connection.
         s.profiles.entries.first().map_or("", |p| p.id.as_str())
     };
     let profile = s.profiles.get(id).ok();
@@ -58,7 +57,7 @@ pub fn status(s: &State) -> Status<'_> {
         }
     } else if let Some(f) = failed {
         f.kind
-    } else if profile.is_some_and(|p| !p.local) && !s.profiles.selected.is_empty() {
+    } else if profile.is_some() && !s.profiles.selected.is_empty() {
         "locked"
     } else {
         "disconnected"
@@ -87,11 +86,6 @@ pub fn status(s: &State) -> Status<'_> {
             )
         }
         "locked" => ("Unlock required", "select", "Unlock & connect…"),
-        "local" => (
-            "OpenCode isn’t running",
-            "connections",
-            "Connection settings…",
-        ),
         "missing" => ("Not a devbox", "connections", "Connection settings…"),
         "version" => {
             let versions = failed.and_then(|f| f.models.as_ref()?.versions.as_ref());
@@ -103,7 +97,7 @@ pub fn status(s: &State) -> Status<'_> {
             (text, "connections", "Connection settings…")
         }
         "offline" => ("Server unreachable", "connections", "Connection settings…"),
-        "denied" if profile.is_some_and(|p| !p.local) => ("Access denied", "pair", "Pair again…"),
+        "denied" if profile.is_some() => ("Access denied", "pair", "Pair again…"),
         "denied" => ("Access denied", "connections", "Connection settings…"),
         "models" => ("Models unavailable", "connections", "Connection settings…"),
         _ if profile.is_some() => ("Disconnected", "select", "Connect…"),
@@ -149,9 +143,7 @@ pub fn outage(s: &State) -> Option<Outage> {
     }
     let p = &s.progress;
     let profile = s.profiles.get(&s.connection.id).ok();
-    let name = if s.connection.local {
-        "OpenCode"
-    } else if let Some(profile) = profile {
+    let name = if let Some(profile) = profile {
         &profile.name
     } else {
         let server = s.connection.server.as_deref().unwrap_or("OpenCode");
@@ -163,7 +155,7 @@ pub fn outage(s: &State) -> Option<Outage> {
         (format!("Reconnecting to {name}…"), None)
     } else if s.connection.active {
         (format!("Can’t reach {name}"), Some("retry"))
-    } else if !s.connection.local && p.failure.as_ref().is_some_and(|f| f.kind == "denied") {
+    } else if p.failure.as_ref().is_some_and(|f| f.kind == "denied") {
         (format!("{name} needs a new link"), Some("pair"))
     } else {
         (format!("Not connected to {name}"), Some("connections"))
@@ -275,27 +267,19 @@ pub fn refresh(app: &AppHandle) {
     });
 }
 
-// Remote connections go through Settings. It owns the passkey dialog and
+// Connections go through Settings. It owns the passkey dialog and
 // shows why a connection failed.
 pub fn dispatch(app: &AppHandle, op: &str, id: &str) {
     match op {
         "switch" => {
-            let local = match state(app).profiles.get(id) {
-                Ok(p) => p.local,
-                Err(_) => return,
-            };
-            if local {
-                connection::select(app, id.into());
-            } else {
-                state(app).settings_switch = Some(id.into());
-                windows::settings_page(app, "connections");
-            }
+            state(app).settings_switch = Some(id.into());
+            windows::settings_page(app, "connections");
         }
         "quit" => app.exit(0),
         "settings" => windows::settings(app),
         "connections" | "select" => windows::settings_page(app, "connections"),
         "pair" => windows::settings_page(app, "pair"),
-        "disconnect" => connection::select(app, String::new()),
+        "disconnect" => connection::disconnect(app),
         "cancel" => connection::cancel(app),
         _ => {}
     }

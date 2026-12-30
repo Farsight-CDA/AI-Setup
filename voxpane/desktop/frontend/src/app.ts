@@ -324,10 +324,10 @@ function selectedProfile(s: Settings) {
   const selected = profileOf(t.id)
   const active = s.active && s.connectionId === t.id
   const others = s.profiles.entries.some(p => p.id !== t.id)
-  const target: Target = { name: selected?.name || (active && host(s)) || "Not connected", local: selected ? selected.local : s.local }
+  const target: Target = { name: selected?.name || (active && host(s)) || "Not connected" }
   $("current").dataset.state = t.kind
   const toggle = $("switch") as HTMLButtonElement
-  toggle.querySelector(".tone")!.replaceChildren(icon(target.local ? "local" : "server"))
+  toggle.querySelector(".tone")!.replaceChildren(icon("server"))
   toggle.querySelector(":scope > svg")?.remove()
   toggle.append(icon("swap"))
   toggle.title = "Switch connection"
@@ -337,22 +337,24 @@ function selectedProfile(s: Settings) {
   $("selectedState").textContent = active ? t.text : ""
   const tab = $("currentTab")
   tab.querySelector("svg")?.remove()
-  tab.prepend(icon(target.local ? "local" : "server"))
+  tab.prepend(icon("server"))
   $("currentName").textContent = tab.title = target.name
   tab.classList.toggle("online", active && t.kind === "ready")
   const elsewhere = t.failure && t.failure.id !== t.id && profileOf(t.failure.id)
   $("switchFailure").textContent = elsewhere ? `Can’t connect to ${elsewhere.name}: ${t.failure!.detail}` : ""
   const connect = (accepted?: string) => void switchTo(t.id, accepted)
-  if (active || !selected) showStage(null, null, () => {})
+  if (active) showStage(null, null, () => {})
+  else if (!selected) showStage($("currentStage"), null, view => showProblem(view,
+    { icon: "server", title: "Not connected", fix: "pair" }, null, [{ label: "Add connection", run: () => askForLink() }]))
   else if (t.switching) {
     const cancel = t.command === "cancel"
-    showStage($("currentStage"), [t.id, cancel, t.text], view => showWaiting(view, target.name, target.local ? "local" : "server",
+    showStage($("currentStage"), [t.id, cancel, t.text], view => showWaiting(view, target.name, "server",
       cancel ? [{ label: "Cancel", quiet: true, run: () => action("cancelConnect") }] : [], t.kind === "connecting" ? "" : t.text))
   } else {
     const failure: Failure | null = t.failure?.id === t.id ? t.failure : null
     const unlock = t.kind === "locked"
     const found: Problem = failure && !unlock ? problem(target, failure)
-      : { icon: unlock ? "locked" : target.local ? "local" : "server", title: unlock ? `${target.name} is locked` : "Disconnected", hint: failure?.detail, fix: "retry" }
+      : { icon: unlock ? "locked" : "server", title: unlock ? `${target.name} is locked` : "Disconnected", hint: failure?.detail, fix: "retry" }
     const choices = failure && !unlock ? solutions(found, () => connect(), connect, () => askForLink(t.id))
       : [{ label: unlock ? "Unlock" : "Connect", run: () => connect() }]
     showStage($("currentStage"), [t.id, target, failure, unlock], view => showProblem(view, found, unlock ? null : failure, choices))
@@ -368,14 +370,14 @@ function profileRow(s: Settings, p: Settings["profiles"]["entries"][number], end
   title.textContent = p.name
   info.append(title)
   const failed = p.id === s.tray.failure?.id
-  const detail = failed ? s.tray.failure!.detail : active && !p.local && host(s) !== p.name ? host(s) : ""
+  const detail = failed ? s.tray.failure!.detail : active && host(s) !== p.name ? host(s) : ""
   if (detail) {
     const small = document.createElement("small")
     small.textContent = detail
     small.classList.toggle("failed", failed)
     info.append(small)
   }
-  row.append(icon(p.local ? "local" : "server"), info)
+  row.append(icon("server"), info)
   if (end) row.append(icon(end))
   if (active) {
     title.classList.toggle("online", s.connected)
@@ -407,7 +409,7 @@ function showConnections(s: Settings) {
   const busy = connecting || t.switching || t.recording
   for (const id of ["addProfile", "switchAdd", "disconnect"]) ($(id) as HTMLButtonElement).disabled = busy
   selectedProfile(s)
-  $("profiles").replaceChildren(...entries.map(p => profileRow(s, p, p.local ? "" : "chevron", p.local ? undefined : () => editProfile(p.id))))
+  $("profiles").replaceChildren(...entries.map(p => profileRow(s, p, "chevron", () => editProfile(p.id))))
   $("switchList").replaceChildren(...entries.map(p => {
     const active = s.active && s.connectionId === p.id
     return profileRow(s, p, active ? "check" : "", () => active ? menu.hidePopover() : void switchTo(p.id))
@@ -426,6 +428,7 @@ function configure(s: Settings, opened = false) {
   if (s.settingsPage || !initialized || opened) {
     $("currentTab").click()
     if (s.settingsPage === "pair") askForLink(s.tray.id)
+    else if (!s.active && !s.profiles.entries.length) askForLink()
   }
   $("title").textContent = "Voxpane"
   $("status").textContent = ["Ready", "Connecting…", "Disconnected"].includes(s.status) ? "" : s.status

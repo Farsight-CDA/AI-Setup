@@ -978,7 +978,7 @@ pub fn snapshot(
             json!({"settings":s.prefs,"windows":cfg!(windows),"status":s.shortcut_error.as_ref().or(s.notice.as_ref()).map_or("",String::as_str),"models":s.catalog.models,"connected":s.client.is_some(),
                 "tray":crate::tray::status(&s),"pairing":s.progress.pairing.failure,"settingsPage":page,"switchTo":target,
                 "profiles":s.profiles,"connectionId":s.connection.id,"listeningModel":s.listener(),
-                "local":s.connection.local,"sessionOnly":s.connection.session_only,
+                "sessionOnly":s.connection.session_only,
                 "server":s.connection.server,"saved":s.connection.saved,"active":s.connection.active}),
         );
     }

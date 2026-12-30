@@ -502,7 +502,7 @@ mod tests {
         let (events, seen) = mpsc::channel();
         let outbox = Outbox::new(Some("ses_a".into()), String::new());
         let host = Arc::new(Screen {
-            api: Client::authenticated(server, "test", true).unwrap(),
+            api: Client::authenticated(server, "test").unwrap(),
             outbox: outbox.clone(),
             events: Mutex::new(events),
             progress: Default::default(),

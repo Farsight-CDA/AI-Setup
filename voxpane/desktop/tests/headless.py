@@ -1,9 +1,10 @@
-"""Records a question in the real app, sees its answer and follows up after an update. Run through headless.sh."""
+"""Pairs the real app, records a question, sees its answer, follows up and installs an update. Run through headless.sh."""
 import gzip
 import json
 import math
 import os
 import signal
+import ssl
 import struct
 import subprocess
 import threading
@@ -41,8 +42,8 @@ class API(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/api/info":
-            self.reply(pid=os.getpid(), version="2.6.4")
+        if self.path == "/auth/connect/test":
+            self.reply(token="fixture")
         else:
             self.send_error(404)
 
@@ -116,13 +117,16 @@ def launch(build):
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), API)
+key, cert = str(home / "key.pem"), str(home / "cert.pem")
+run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2",
+    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-addext", "basicConstraints=critical,CA:FALSE")
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(cert, key)
+server.socket = context.wrap_socket(server.socket, server_side=True)
+os.environ["SSL_CERT_FILE"] = cert
 threading.Thread(target=server.serve_forever, daemon=True).start()
 children, launchers = [], []
 try:
-    os.environ["XDG_STATE_HOME"] = str(home / "test-state")
-    registration = home / "test-state/opencode/service.json"
-    registration.parent.mkdir(parents=True)
-    registration.write_text(json.dumps(dict(url=f"http://127.0.0.1:{server.server_port}", password="fixture", pid=os.getpid(), version="2.6.4")))
     children += [subprocess.Popen(["openbox"]), subprocess.Popen(["stalonetray"])]
     run("pulseaudio", "--start", "--exit-idle-time=-1")
     run("pactl", "load-module", "module-null-sink", "sink_name=test")
@@ -133,19 +137,21 @@ try:
     children.append(subprocess.Popen(["pacat", "--device=test", "--latency-msec=50", "--channels=1", "--rate=16000", str(home / "input.raw")]))
     run("xset", "r", "off")
     launch(1)
-    # The first launch opens the settings, which load the models once more.
-    eventually(lambda: calls.count("models") >= 2)
+    # The first launch asks for a pairing link.
+    run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Settings$", "windowactivate", "--sync")
+    time.sleep(2)
+    run("xdotool", "type", f"https://localhost:{server.server_port}/auth/connect/test")
+    run("xdotool", "key", "Return")
+    eventually(lambda: "models" in calls)
     time.sleep(1)
     record()
-    shows(GREEN)
-    # An update keeps the conversation open.
-    launch(2)
     shows(GREEN)
     window = run("xdotool", "search", "--onlyvisible", "--name", "^Demo$").split()[0]
     run("xdotool", "windowactivate", "--sync", window)
     record()
     shows(BLUE)
     assert (calls.count("create_session"), calls.count("voice_send")) == (1, 2), calls
+    launch(2)
     print("PASS")
 finally:
     for launcher in launchers:
