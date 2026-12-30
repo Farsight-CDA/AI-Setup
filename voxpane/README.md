@@ -22,18 +22,12 @@ one, Voxpane uses the audio model you used last.
 
 ### Quick start (Windows or Linux)
 
-1. Install the [OpenCode CLI](https://opencode.ai/docs/#cli). Open a terminal
-   and run these commands to install the Voxpane plugin and start OpenCode:
-
-   ```sh
-   opencode plugin add "github:Farsight-CDA/AI-Setup#main::path:voxpane/plugin/voxpane"
-   opencode
-   ```
-
-2. In OpenCode, type `/connect` and sign in to your provider. You can then
-   close the terminal. OpenCode keeps running in the background.
-3. Download [Voxpane for your computer](https://github.com/Farsight-CDA/AI-Setup/releases/latest).
+1. Voxpane works with the [devbox](../devbox) of this repository, which already
+   contains its plugin. In the devbox, start `opencode`, type `/connect` and
+   sign in to your provider.
+2. Download [Voxpane for your computer](https://github.com/Farsight-CDA/AI-Setup/releases/latest).
    On Windows, run the `.exe`. On Linux, extract the `.tar.gz` and run `voxpane`.
+3. In the devbox, run `pair` and paste the link into Voxpane.
 4. Hold <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd>, speak, then release.
 
 ### Try saying…

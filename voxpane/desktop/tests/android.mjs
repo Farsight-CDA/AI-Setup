@@ -1540,7 +1540,7 @@ try {
   for (const [text, hint] of [
     ["hello", "This is not a pairing link."],
     [qr("http://127.0.0.1:4096"), "This link only works on the server itself."],
-    [qr("http://127.0.0.1:4096", "http://192.168.0.4:4096"), "Voxpane needs HTTPS. Run opencode pair --remote."],
+    [qr("http://127.0.0.1:4096", "http://192.168.0.4:4096"), "Voxpane needs HTTPS. Run pair in the devbox."],
   ]) {
     await page.evaluate(text => { window.text = text }, text)
     await step("Scan QR code")
@@ -1570,12 +1570,11 @@ try {
   await page.evaluate(() => { window.expired = false })
   await fail({ missing: true })
   await step("Paste link")
-  await page.getByText("Voxpane plugin missing").waitFor()
-  await page.locator("#stageView").getByText(/^opencode plugin add/).waitFor()
+  await page.getByText("This isn’t a devbox").waitFor()
   const versions = { app: "0.12.0", plugin: "0.11.4", older: "plugin", compatible: false }
   await fail({ versions })
   await step("Try again")
-  await page.getByText("Update the plugin").waitFor()
+  await page.getByText("Update the devbox").waitFor()
   // Only a different patch version can be used anyway.
   assert.equal(await page.getByText("Connect anyway").count(), 0)
   await fail({ versions: { ...versions, plugin: "0.12.3", older: "app", compatible: true } })

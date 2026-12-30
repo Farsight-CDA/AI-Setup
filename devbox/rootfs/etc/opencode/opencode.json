@@ -6,7 +6,7 @@
   ],
   "plugins": [
     "github:Farsight-CDA/opencode-antigravity-acp#main",
-    "github:Farsight-CDA/AI-Setup#main::path:voxpane/plugin/voxpane"
+    "/usr/local/lib/voxpane"
   ],
   "experimental": { "media_blob": true }
 }

@@ -225,7 +225,7 @@ try {
   // Pasting only fills in the link. A failure keeps it to try again.
   await page.click("#switch")
   await page.click("#switchAdd")
-  await page.getByText("opencode pair --remote").waitFor()
+  await page.locator("#pairCommand").getByText("pair", { exact: true }).waitFor()
   assert.ok(await page.locator("#submitLink").isDisabled())
   const pairs = () => page.evaluate(() => calls.filter(([op]) => op === "pair").map(([,value]) => value))
   const paste = async text => {
@@ -237,7 +237,7 @@ try {
     ["hello", "This is not a pairing link."],
     ["https://new.example.org/auth/connect/a?b=c", "This is not a pairing link."],
     ["http://127.0.0.1:4096/auth/connect/abc", "This link only works on the server itself."],
-    ["http://192.168.0.4:4096/auth/connect/abc", "Voxpane needs HTTPS. Run opencode pair --remote."],
+    ["http://192.168.0.4:4096/auth/connect/abc", "Voxpane needs HTTPS. Run pair in the devbox."],
   ]) {
     await paste(text)
     await page.click("#submitLink")
@@ -258,13 +258,12 @@ try {
   assert.equal(await page.inputValue("#link"), link)
   await page.click("#submitLink")
   await answer({models:{missing:true}})
-  await page.getByText("Voxpane plugin missing").waitFor()
-  await page.locator("#pairStage").getByText(/^opencode plugin add/).waitFor()
+  await page.getByText("This isn’t a devbox").waitFor()
   await shot("plugin")
   await page.locator("#pairStage").getByText("Try again").click()
   const versions = {app:"0.12.0", plugin:"0.11.4", older:"plugin", compatible:false}
   await answer({models:{versions}})
-  await page.getByText("Update the plugin").waitFor()
+  await page.getByText("Update the devbox").waitFor()
   await page.getByText("0.11.4").waitFor()
   // Only a different patch version can be used anyway.
   assert.equal(await page.getByText("Connect anyway").count(), 0)

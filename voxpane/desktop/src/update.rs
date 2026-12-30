@@ -22,7 +22,7 @@ pub fn version() -> String {
     let stamp = env!("VOXPANE_BUILD").to_string();
     #[cfg(feature = "integration-test")]
     let stamp = std::env::var("VOXPANE_TEST_BUILD").unwrap_or(stamp);
-    format!("{}+{}", env!("CARGO_PKG_VERSION"), stamp)
+    format!("{}+{}", env!("VOXPANE_VERSION"), stamp)
 }
 
 fn order(value: &str) -> Result<(semver::Version, u64)> {

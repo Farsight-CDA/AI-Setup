@@ -32,6 +32,10 @@ fn main() {
         .unwrap()
         .as_millis();
     println!("cargo:rustc-env=VOXPANE_BUILD={stamp}");
+    let file = std::fs::read_to_string("../../version.json").unwrap();
+    let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+    let version = file["version"].as_str().unwrap();
+    println!("cargo:rustc-env=VOXPANE_VERSION={version}");
     // Watching ui/ recursively would trigger another build whenever esbuild writes ui/dist/.
     for path in [
         "src",
@@ -58,6 +62,7 @@ fn main() {
         "ui/icon.png",
         "assets",
         "Cargo.toml",
+        "../../version.json",
         "Cargo.lock",
         "frontend/src",
         "frontend/build.mjs",

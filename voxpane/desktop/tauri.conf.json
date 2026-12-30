@@ -1,5 +1,6 @@
 {
   "productName": "Voxpane",
+  "version": "../../version.json",
   "identifier": "de.farsight-cda.voxpane",
   "build": { "frontendDist": "ui", "windows": { "staticVCRuntime": false } },
   "app": {

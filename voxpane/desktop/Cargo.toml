@@ -1,6 +1,7 @@
 [package]
 name = "voxpane"
-version = "0.15.2"
+# The real version is in /version.json.
+version = "0.0.0"
 edition = "2021"
 publish = false
 
@@ -10,6 +11,7 @@ crate-type = ["cdylib"]
 path = "src/android.rs"
 
 [build-dependencies]
+serde_json = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]

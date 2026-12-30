@@ -46,9 +46,7 @@ export interface Step {
   run: () => unknown
 }
 
-export const PAIR = "opencode pair --remote"
-const INSTALL = 'opencode plugin add "github:Farsight-CDA/AI-Setup#main::path:voxpane/plugin/voxpane"'
-const UPDATE = "opencode plugin update"
+export const PAIR = "pair"
 
 /** Accepts the link itself or the content of the QR code, which lists the code and all addresses. */
 export function pairingLink(text: string): { link: string; host: string } | { error: string } {
@@ -73,18 +71,18 @@ export function pairingLink(text: string): { link: string; host: string } | { er
   if (secure) return { link: secure.href, host: secure.host }
   if (!links.some(url => url.protocol === "http:")) return unknown
   const loopback = links.every(url => /^(localhost|127\.[\d.]+|\[::1\])$/.test(url.hostname))
-  return { error: loopback ? "This link only works on the server itself." : `Voxpane needs HTTPS. Run ${PAIR}.` }
+  return { error: loopback ? "This link only works on the server itself." : `Voxpane needs HTTPS. Run ${PAIR} in the devbox.` }
 }
 
 export function problem(target: Target, failure: Failure): Problem {
   const { models } = failure
   const versions = models?.versions
-  if (models?.missing) return { icon: "plug", title: "Voxpane plugin missing", command: INSTALL, fix: "retry" }
+  if (models?.missing) return { icon: "plug", title: "This isn’t a devbox", hint: "Voxpane needs the plugin that comes with the devbox.", fix: "retry" }
   if (versions) {
     const accept = versions.compatible ? versions.plugin ?? undefined : undefined
     return versions.older === "app"
       ? { icon: "plug", title: "Update Voxpane", versions, fix: "download", accept }
-      : { icon: "plug", title: "Update the plugin", versions, command: UPDATE, fix: "retry", accept }
+      : { icon: "plug", title: "Update the devbox", versions, fix: "retry", accept }
   }
   if (failure.kind === "denied" || models?.status === 401 || models?.status === 403) {
     return target.local ? { icon: "locked", title: "Access denied", fix: "retry" }
@@ -164,7 +162,7 @@ function comparison({ app, plugin, older }: Versions) {
   const side = (name: string, version: string, old: boolean) =>
     create("span", old ? "old" : "", create("small", "", name), create("b", "", version))
   return create("div", "versions",
-    side("Voxpane", app, older === "app"), side("Plugin", plugin ?? "Unknown", older === "plugin"))
+    side("Voxpane", app, older === "app"), side("Devbox", plugin ?? "Unknown", older === "plugin"))
 }
 
 export function buttons(choices: Step[]) {
@@ -200,6 +198,6 @@ export function showProblem(view: HTMLElement, found: Problem, failure: Failure 
   if (found.hint) body.append(create("p", "", found.hint))
   view.replaceChildren(body, buttons(choices))
   // A missing or old plugin needs no further explanation.
-  const vague = found.fix === "retry" && !found.command
+  const vague = found.fix === "retry" && found.icon !== "plug"
   if (failure && vague) view.append(details(failure))
 }

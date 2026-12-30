@@ -5,7 +5,7 @@ cargo build --locked --features integration-test "$@"
 out=$(mktemp -d)
 echo "Screenshots: $out"
 cp tests/headless.py "$out"
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+version=$(jq -r .version ../../version.json)
 strip -o "$out/voxpane" target/debug/voxpane
 node --input-type=module -e 'import {samplePdf} from "./tests/pdf.mjs"; process.stdout.write(samplePdf())' > "$out/sample.pdf"
 cd "$out"

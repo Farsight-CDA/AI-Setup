@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-pub const APP: &str = env!("CARGO_PKG_VERSION");
+pub const APP: &str = env!("VOXPANE_VERSION");
 pub const RELEASES: &str = "https://github.com/Farsight-CDA/AI-Setup/releases/latest";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -26,9 +26,9 @@ pub enum Mismatch {
 impl std::fmt::Display for Mismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Missing => "Voxpane plugin missing",
+            Self::Missing => "Not a devbox",
             Self::Versions(v) if v.older == "app" => "Update Voxpane",
-            Self::Versions(_) => "Update the Voxpane plugin",
+            Self::Versions(_) => "Update the devbox",
         })
     }
 }
@@ -101,12 +101,5 @@ mod tests {
         assert_eq!(check("next"), Some(("plugin", false)));
         let unknown = compare("0.12.3", None).unwrap();
         assert_eq!((unknown.older, unknown.compatible), ("plugin", false));
-    }
-
-    #[test]
-    fn app_and_plugin_share_their_version() {
-        let package: Value =
-            serde_json::from_str(include_str!("../../../plugin/voxpane/package.json")).unwrap();
-        assert_eq!(package["version"], APP);
     }
 }

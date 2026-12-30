@@ -93,7 +93,7 @@ pub fn status(s: &State) -> Status<'_> {
             "Connection settings…",
         ),
         "missing" => (
-            "Voxpane plugin missing",
+            "Not a devbox",
             "connections",
             "Connection settings…",
         ),
@@ -102,7 +102,7 @@ pub fn status(s: &State) -> Status<'_> {
             let text = if versions.is_some_and(|v| v.older == "app") {
                 "Update Voxpane"
             } else {
-                "Update the plugin"
+                "Update the devbox"
             };
             (text, "connections", "Connection settings…")
         }

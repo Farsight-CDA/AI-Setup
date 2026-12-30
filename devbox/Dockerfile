@@ -1,5 +1,5 @@
 # Build the headless OpenCode server and CLI. Caddy only exposes the API, pairing and OpenAPI schema.
-# To test just this stage: docker build --target opencode-build .
+# To test just this stage: docker build -f devbox/Dockerfile --target opencode-build .
 FROM node:26.15.0-bookworm AS opencode-build
 WORKDIR /build/src
 ENV HUSKY=0 CI=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1
@@ -15,8 +15,8 @@ ADD --checksum=sha256:${OPENCODE_SOURCE_SHA256} \
 RUN tar -xzf /build/source.tgz --strip-components=1 \
     && test "$(node -p 'require("./package.json").packageManager')" = "bun@$(bun --version)" \
     && bun install --frozen-lockfile --filter @opencode/cli --filter @opencode/core
-COPY opencode/audio.patch /build/
-COPY opencode/audio.test.ts packages/core/test/devbox-audio.test.ts
+COPY devbox/opencode/audio.patch /build/
+COPY devbox/opencode/audio.test.ts packages/core/test/devbox-audio.test.ts
 RUN git apply --whitespace=error /build/audio.patch \
     && cd packages/core \
     && bun run test test/devbox-audio.test.ts test/session-model-request.test.ts test/media-limit.test.ts
@@ -128,7 +128,15 @@ RUN curl -fsSL "${AGY_URL}" -o /tmp/agy.tgz \
     && rm -rf /tmp/agy.tgz /tmp/agy \
     && agy --version
 
-COPY rootfs/ /
+# Voxpane's plugin, with the version of this repository.
+COPY version.json /tmp/
+COPY voxpane/plugin/voxpane/package.json voxpane/plugin/voxpane/bun.lock voxpane/plugin/voxpane/*.ts /usr/local/lib/voxpane/
+RUN cd /usr/local/lib/voxpane \
+    && bun install --frozen-lockfile --production --ignore-scripts --cache-dir /tmp/bun \
+    && npm pkg set "version=$(jq -r .version /tmp/version.json)" \
+    && rm -r /tmp/bun /tmp/version.json
+
+COPY devbox/rootfs/ /
 
 COPY --from=opencode-build /out/opencode /usr/local/lib/opencode/opencode
 RUN /usr/local/lib/opencode/opencode --version
