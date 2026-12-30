@@ -60,8 +60,10 @@ pub struct Entry {
     pub decided: Option<std.time.Timestamp>,
     pub deny_reason: Option<str>,
     pub answer: Option<Answer>,
-    /// The address of the machine that asked.
+    /// The devbox that asked. Nobody else sees the request.
     pub who: str,
+    /// The conversation that asked, only for showing it there. The AI could make this up.
+    pub session: Option<str>,
     /// What the AI says about it. Nothing checks this.
     pub note: Option<str>,
     priv taken: bool,
@@ -76,15 +78,22 @@ pub struct Entry {
 pub struct Store {
     pub live: gatepane.live.Live,
     priv entries: Vec<Entry>,
-    /// Which secrets the AI may read now.
-    pub grants: Vec<gatepane.secrets.Grant>,
+    /// What the management chose for the secrets, and what's approved now.
+    levels: Vec<gatepane.secrets.Level>,
+    grants: Vec<gatepane.secrets.Grant>,
+    people: gatepane.people.People,
+    /// Challenges that a security key signed, until they'd end anyway, in seconds on the monotonic clock.
+    spent: Vec<(str, u64)>,
+    /// What the helpers in the devboxes have to do, and when they were there last.
+    pub tasks: Vec<gatepane.helper.Task>,
+    pub helpers: Vec<gatepane.helper.Seen>,
     /// The vaults that Gatepane reads.
     pub vaults: Vec<gatepane.vault.Memory>,
     priv changes: u64,
     pub counts: gatepane.metrics.Counts,
 }
 
-/// Waiting requests, and bytes that all entries may hold.
+/// Waiting requests of one devbox, and bytes that all entries may hold.
 pub const MAX_WAITING: u64 = 50
 priv const MAX_BYTES: u64 = 1_073_741_824
 priv const SECOND: u64 = 1_000_000_000
@@ -94,7 +103,9 @@ pub struct Limits {
     pub keep_seconds: u64,
 }
 
-pub fn Store.new(move live: gatepane.live.Live, move grants: Vec<gatepane.secrets.Grant>) -> Store { Store { live, entries: [], grants, vaults: [], changes: 0, counts: gatepane.metrics.Counts.new() } }
+pub fn Store.new(move live: gatepane.live.Live, move levels: Vec<gatepane.secrets.Level>, move people: gatepane.people.People) -> Store {
+    Store { live, entries: [], levels, grants: [], people, spent: [], tasks: [], helpers: [], vaults: [], changes: 0, counts: gatepane.metrics.Counts.new() }
+}
 
 pub fn State.name(s: State) -> str {
     match s {
@@ -130,6 +141,7 @@ pub fn Entry.outline(e: Entry) -> Entry {
         deny_reason: e.deny_reason.clone(),
         answer: .None,
         who: e.who.clone(),
+        session: e.session.clone(),
         note: e.note.clone(),
         taken: e.taken,
         told: e.told,
@@ -154,6 +166,9 @@ priv fn Store.find(s: Store, id: str) -> Option<u64> {
     .None
 }
 
+/// The same, but only for the devbox that asked.
+priv fn Store.find_for(s: Store, who: str, id: str) -> Option<u64> { if s.find(id) is .Some(i) { if s.entries[i].who == who { .Some(i) } else { .None } } else { .None } }
+
 priv fn Store.move_to(mut s: Store, i: u64, state: State, now: u64, keep: u64) {
     s.changes += 1
     s.entries[i].state = state
@@ -168,7 +183,7 @@ priv fn Store.sweep(mut s: Store, now: u64, keep: u64) {
         if s.entries[i].state is .Waiting && now >= s.entries[i].ends { s.move_to(i, .Expired, now, keep) }
     }
     s.entries.retain { e => !e.state.is_final() || now < e.ends }
-    s.grants.retain { g => if g.ends is .Some(at) { now < at } else { true } }
+    s.grants.retain { g => now < g.ends }
 }
 
 /// A request before it's stored.
@@ -181,6 +196,7 @@ pub struct Draft {
     pub who: str,
     pub message: Message,
     pub secret: Option<Wanted>,
+    pub session: Option<str>,
 }
 
 /// Whether both would do the same. Headers don't count, because some programs put something new into them each time.
@@ -190,11 +206,11 @@ priv fn Message.same(a: Message, b: Message) -> bool {
 }
 
 /// Finds the last time the same request was sent, unless it's settled that nothing came of it.
-priv fn Store.same_as(s: Store, host: str, message: Message) -> Option<u64> {
+priv fn Store.same_as(s: Store, who: str, host: str, message: Message) -> Option<u64> {
     let found: Option<u64> = .None
     for i in 0..s.entries.len() {
         let e = s.entries[i]
-        if e.told || e.state is .Withdrawn | .Granted || e.host != host || !e.message.same(message) { continue }
+        if e.told || e.state is .Withdrawn | .Granted || e.who != who || e.host != host || !e.message.same(message) { continue }
         found = .Some(i)
     }
     found
@@ -263,6 +279,7 @@ pub fn ask(shelf: std.sync.Mutex<Store>, move draft: Draft, limits: Limits) -> O
         deny_reason: .None,
         answer: .None,
         who: draft.who,
+        session: draft.session,
         note: .None,
         taken: false,
         told: false,
@@ -273,18 +290,24 @@ pub fn ask(shelf: std.sync.Mutex<Store>, move draft: Draft, limits: Limits) -> O
         s.sweep(now, limits.keep_seconds)
         if entry.secret is .Some(wanted) {
             for g in s.grants {
-                if g.source == wanted.source && g.entry == wanted.entry {
+                if g.devbox == entry.who && g.source == wanted.source && g.entry == wanted.entry {
                     entry.state = .Granted
                     return .Some(entry.outline())
                 }
             }
         }
-        if s.same_as(entry.host, entry.message) is .Some(i) {
+        if s.same_as(entry.who, entry.host, entry.message) is .Some(i) {
             if entry.secret is .Some(wanted) { s.ask_more(i, wanted.asked) }
+            // Somebody asks again from another conversation, maybe because the first one is over.
+            if entry.session is .Some(_) && s.entries[i].state is .Waiting && s.entries[i].session != entry.session {
+                s.entries[i].session = entry.session.clone()
+                s.changes += 1
+                s.entries[i].change = s.changes
+            }
             return .Some(s.repeat(i))
         }
         let waiting: u64 = 0
-        for e in s.entries { if !e.state.is_final() { waiting += 1 } }
+        for e in s.entries { if e.who == entry.who && !e.state.is_final() { waiting += 1 } }
         if waiting >= MAX_WAITING || s.weight() + entry.message.body.len() > MAX_BYTES {
             Option.None
         } else {
@@ -298,11 +321,11 @@ pub fn ask(shelf: std.sync.Mutex<Store>, move draft: Draft, limits: Limits) -> O
 }
 
 /// The same request from before, if it was sent then or still may be. For requests that need no approval anymore.
-pub fn sent_before(shelf: std.sync.Mutex<Store>, host: str, message: Message, keep: u64) -> Option<Entry> needs { std.sys.Clock } {
+pub fn sent_before(shelf: std.sync.Mutex<Store>, who: str, host: str, message: Message, keep: u64) -> Option<Entry> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     shelf.with { mut s =>
         s.sweep(now, keep)
-        if s.same_as(host, message) is .Some(i) {
+        if s.same_as(who, host, message) is .Some(i) {
             if s.entries[i].state is .Denied | .Expired | .NotSent { Option.None } else { Option.Some(s.entries[i].clone()) }
         } else {
             Option.None
@@ -310,12 +333,12 @@ pub fn sent_before(shelf: std.sync.Mutex<Store>, host: str, message: Message, ke
     }
 }
 
-/// A full copy of one entry.
-pub fn get(shelf: std.sync.Mutex<Store>, id: str, keep: u64) -> Option<Entry> needs { std.sys.Clock } {
+/// A full copy of one entry of this devbox.
+pub fn get(shelf: std.sync.Mutex<Store>, who: str, id: str, keep: u64) -> Option<Entry> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     shelf.with { mut s =>
         s.sweep(now, keep)
-        if s.find(id) is .Some(i) {
+        if s.find_for(who, id) is .Some(i) {
             Option.Some(s.entries[i].clone())
         } else {
             Option.None
@@ -324,25 +347,36 @@ pub fn get(shelf: std.sync.Mutex<Store>, id: str, keep: u64) -> Option<Entry> ne
 }
 
 /// One entry without its bytes.
-pub fn peek(shelf: std.sync.Mutex<Store>, id: str, keep: u64) -> Option<Entry> needs { std.sys.Clock } {
+pub fn peek(shelf: std.sync.Mutex<Store>, who: str, id: str, keep: u64) -> Option<Entry> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     shelf.with { mut s =>
         s.sweep(now, keep)
-        if s.find(id) is .Some(i) { Option.Some(s.entries[i].outline()) } else { Option.None }
+        if s.find_for(who, id) is .Some(i) { Option.Some(s.entries[i].outline()) } else { Option.None }
     }
 }
 
-/// The entries that changed after `since`, oldest change first, and the current counter.
-pub fn changed(shelf: std.sync.Mutex<Store>, since: u64, keep: u64) -> (Vec<Entry>, u64) needs { std.sys.Clock } {
+/// The entries of this devbox that changed after `since`, oldest change first, and the current counter.
+pub fn changed(shelf: std.sync.Mutex<Store>, who: str, since: u64, keep: u64) -> (Vec<Entry>, u64) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     shelf.with { mut s =>
         s.sweep(now, keep)
         let found: Vec<Entry> = []
         for e in s.entries {
-            if e.change > since { found.push(e.outline()) }
+            if e.who == who && e.change > since { found.push(e.outline()) }
         }
         found.sort_by { (a: Entry, b: Entry) -> std.Ordering => a.change.cmp(b.change) }
         (found, s.changes)
+    }
+}
+
+/// The services of the requests that wait now in all devboxes, once for each request. For the metrics.
+pub fn waiting(shelf: std.sync.Mutex<Store>, keep: u64) -> Vec<str> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    shelf.with { mut s =>
+        s.sweep(now, keep)
+        let out: Vec<str> = []
+        for e in s.entries { if e.state is .Waiting { out.push(e.service.clone()) } }
+        out
     }
 }
 
@@ -356,15 +390,14 @@ pub enum Decided {
 }
 
 /// Moves a waiting request on, once. Everything else leaves it as it is.
-pub fn decide(shelf: std.sync.Mutex<Store>, id: str, next: State, reason: Option<str>, keep: u64) -> Decided needs { std.sys.Clock } {
+pub fn decide(shelf: std.sync.Mutex<Store>, who: str, id: str, next: State, keep: u64) -> Decided needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let wall = std.sys.Clock.wall()
     shelf.with { mut s =>
         s.sweep(now, keep)
-        if s.find(id) is .Some(i) {
+        if s.find_for(who, id) is .Some(i) {
             if s.entries[i].state is .Waiting {
                 s.entries[i].decided = .Some(wall)
-                s.entries[i].deny_reason = reason.clone()
                 s.move_to(i, next, now, keep)
                 Decided.Done
             } else {
@@ -376,61 +409,119 @@ pub fn decide(shelf: std.sync.Mutex<Store>, id: str, next: State, reason: Option
     }
 }
 
-/// Approves a waiting request for a secret. An approval for good is only given if it can be saved.
-pub fn grant(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, id: str, span: gatepane.secrets.Span) -> Decided
+/// Approves a waiting request for a secret.
+pub fn grant(shelf: std.sync.Mutex<Store>, who: str, id: str, span: gatepane.secrets.Span, keep: u64) -> Decided needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let wall = std.sys.Clock.wall()
+    shelf.with { mut s =>
+        s.sweep(now, keep)
+        let .Some(i) = s.find_for(who, id) else { return .Missing }
+        if !(s.entries[i].state is .Waiting) { return .Late }
+        let .Some(wanted) = s.entries[i].secret else { return .Missing }
+        s.grants.push(gatepane.secrets.Grant {
+            devbox: who.clone(),
+            source: wanted.source.clone(),
+            entry: wanted.entry.clone(),
+            name: wanted.name.clone(),
+            until: std.time.Timestamp { ns: wall.ns + (span.seconds() * SECOND).to_i64() },
+            ends: now + span.seconds() * SECOND,
+        })
+        s.entries[i].decided = .Some(wall)
+        s.move_to(i, .Granted, now, keep)
+        .Done
+    }
+}
+
+/// The approvals of secrets that count now in this devbox.
+pub fn granted(shelf: std.sync.Mutex<Store>, who: str, keep: u64) -> Vec<gatepane.secrets.Grant> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    shelf.with { mut s =>
+        s.sweep(now, keep)
+        let out: Vec<gatepane.secrets.Grant> = []
+        for g in s.grants { if g.devbox == who { out.push(g.clone()) } }
+        out
+    }
+}
+
+/// Ends the approval of a secret. False means there was none.
+pub fn revoke(shelf: std.sync.Mutex<Store>, who: str, source: str, entry: str) -> bool {
+    shelf.with { mut s =>
+        let before = s.grants.len()
+        s.grants.retain { g => g.devbox != who || g.source != source || g.entry != entry }
+        s.grants.len() < before
+    }
+}
+
+pub fn levels(shelf: std.sync.Mutex<Store>) -> Vec<gatepane.secrets.Level> { shelf.with { mut s => s.levels.clone() } }
+
+/// Saves new choices for secrets. What's blocked now ends at once.
+pub fn put_levels(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, chosen: Vec<gatepane.secrets.Level>)
     needs { std.sys.Fs, std.sys.Clock } fails { gatepane.data.Invalid }
 {
     let now = std.sys.Clock.now()
     let wall = std.sys.Clock.wall()
     shelf.with { mut s =>
-        s.sweep(now, config.keep_seconds)
-        let .Some(i) = s.find(id) else { return .Missing }
-        if !(s.entries[i].state is .Waiting) { return .Late }
-        let .Some(wanted) = s.entries[i].secret else { return .Missing }
-        let given = gatepane.secrets.Grant { source: wanted.source.clone(), entry: wanted.entry.clone(), name: wanted.name.clone(), until: .None, ends: .None }
-        if span.seconds() is .Some(seconds) {
-            given.until = .Some(std.time.Timestamp { ns: wall.ns + (seconds * SECOND).to_i64() })
-            given.ends = .Some(now + seconds * SECOND)
+        let next = s.levels.clone()
+        for l in chosen {
+            next.retain { other => other.source != l.source || other.entry != l.entry }
+            next.push(l.clone())
         }
-        let grants = s.grants.clone()
-        grants.push(given)
-        if span is .Always { gatepane.secrets.save(config, grants)? }
-        s.grants = grants
-        s.entries[i].decided = .Some(wall)
-        s.move_to(i, .Granted, now, config.keep_seconds)
-        .Done
+        gatepane.secrets.save(config, next)?
+        s.levels = next
+        for l in chosen {
+            if !(l.then is .Deny) { continue }
+            s.grants.retain { g => g.source != l.source || g.entry != l.entry }
+            for i in 0..s.entries.len() {
+                let .Some(wanted) = s.entries[i].secret else { continue }
+                if !(s.entries[i].state is .Waiting) || wanted.source != l.source || wanted.entry != l.entry { continue }
+                s.entries[i].decided = .Some(wall)
+                s.entries[i].deny_reason = .Some("The management blocked ${l.name}.")
+                s.move_to(i, .Denied, now, config.keep_seconds)
+            }
+        }
     }
 }
 
-/// The approvals of secrets that count now.
-pub fn granted(shelf: std.sync.Mutex<Store>, keep: u64) -> Vec<gatepane.secrets.Grant> needs { std.sys.Clock } {
-    let now = std.sys.Clock.now()
+/// How strict the approval of a request is now.
+pub fn level_of(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, e: Entry) -> gatepane.rules.Then {
     shelf.with { mut s =>
-        s.sweep(now, keep)
-        s.grants.clone()
+        if e.secret is .Some(wanted) { return gatepane.secrets.level_of(s.levels, wanted.source, wanted.entry) }
+        let .Some(i) = s.live.find(e.service) else { return .Deny }
+        let service = s.live.services[i]
+        service.then_for(config.packages[service.package], e.action)
     }
 }
 
-/// Ends the approval of a secret. False means there was none.
-pub fn revoke(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, source: str, entry: str) -> bool
-    needs { std.sys.Fs } fails { gatepane.data.Invalid }
-{
+/// Remembers a signed challenge. False means that it was used before.
+pub fn spend(shelf: std.sync.Mutex<Store>, challenge: str, now: u64, ends: u64) -> bool {
     shelf.with { mut s =>
-        let left = s.grants.clone()
-        left.retain { g => g.source != source || g.entry != entry }
-        if left.len() == s.grants.len() { return false }
-        gatepane.secrets.save(config, left)?
-        s.grants = left
+        s.spent.retain { one => now < one.1 }
+        for one in s.spent { if one.0 == challenge { return false } }
+        s.spent.push((challenge.clone(), ends))
         true
     }
 }
 
+pub fn people(shelf: std.sync.Mutex<Store>) -> gatepane.people.People { shelf.with { mut s => s.people.clone() } }
+
+/// Changes who can log in. If it can't be saved or `change` fails, everything stays as it was.
+pub fn change_people(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, change: |mut gatepane.people.People| -> () fails E)
+    needs { std.sys.Fs } fails { gatepane.data.Invalid, E }
+{
+    shelf.with { mut s =>
+        let next = s.people.clone()
+        change(mut next)?
+        gatepane.people.save(config, next)?
+        s.people = next
+    }
+}
+
 /// Sets what the AI says about a waiting request, or removes it.
-pub fn annotate(shelf: std.sync.Mutex<Store>, id: str, note: Option<str>, keep: u64) -> Decided needs { std.sys.Clock } {
+pub fn annotate(shelf: std.sync.Mutex<Store>, who: str, id: str, note: Option<str>, keep: u64) -> Decided needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     shelf.with { mut s =>
         s.sweep(now, keep)
-        if s.find(id) is .Some(i) {
+        if s.find_for(who, id) is .Some(i) {
             if s.entries[i].state is .Waiting {
                 s.changes += 1
                 s.entries[i].change = s.changes
@@ -501,7 +592,7 @@ priv fn Store.settle(mut s: Store, config: gatepane.config.Config, id: str, now:
         }
         if !possible {
             s.entries[i].decided = .Some(wall)
-            s.entries[i].deny_reason = .Some("An admin changed what's allowed in ${s.entries[i].title}.")
+            s.entries[i].deny_reason = .Some("The management changed what's allowed in ${s.entries[i].title}.")
             s.move_to(i, .Denied, now, keep)
         }
     }

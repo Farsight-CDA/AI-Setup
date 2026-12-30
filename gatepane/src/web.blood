@@ -1,14 +1,5 @@
-/// The website for people and its API, which Voxpane can use too.
+/// The website for people and its API, which Voxpane uses, too. Whoever is logged in only sees their own devbox.
 namespace gatepane.web
-
-/// Who is asking, and how they proved it.
-priv struct Caller {
-    name: str,
-    /// Logged in to the website. An API token isn't enough to approve or to change services.
-    website: bool,
-    /// May change services, too.
-    admin: bool,
-}
 
 @derive(std.Json)
 priv struct ListEntry {
@@ -22,6 +13,10 @@ priv struct ListEntry {
     expires_at: str,
     url: str,
     note: Option<str>,
+    /// The conversation in OpenCode that asked, if it's known.
+    session: Option<str>,
+    /// Whether the approval needs a security key.
+    strict: bool,
 }
 
 @derive(std.Json)
@@ -77,6 +72,8 @@ priv struct FullEntry {
     expires_at: str,
     url: str,
     note: Option<str>,
+    session: Option<str>,
+    strict: bool,
     /// What the action means, from its package.
     details: str,
     /// One of both.
@@ -84,6 +81,20 @@ priv struct FullEntry {
     secret: Option<SecretInfo>,
     decided_at: Option<str>,
     deny_reason: Option<str>,
+}
+
+/// A secret that the AI in this devbox may read now.
+@derive(std.Json)
+priv struct GrantInfo {
+    source: str,
+    entry: str,
+    name: str,
+    until: str,
+}
+
+@derive(std.Json)
+priv struct GrantList {
+    grants: Vec<GrantInfo>,
 }
 
 @derive(std.Json)
@@ -104,7 +115,7 @@ priv fn not_found() -> gatepane.app.Own { gatepane.app.own_error(404, "not_found
 
 priv fn url_of(app: gatepane.app.App, id: str) -> str { "${app.config.public_url}/requests/$id" }
 
-priv fn list_entry(app: gatepane.app.App, e: gatepane.store.Entry) -> ListEntry {
+priv fn list_entry(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, e: gatepane.store.Entry) -> ListEntry {
     ListEntry {
         id: e.id.clone(),
         state: e.state.name(),
@@ -116,6 +127,8 @@ priv fn list_entry(app: gatepane.app.App, e: gatepane.store.Entry) -> ListEntry 
         expires_at: gatepane.app.time_text(e.expires),
         url: url_of(app, e.id),
         note: e.note.clone(),
+        session: e.session.clone(),
+        strict: gatepane.store.level_of(shelf, app.config, e) is .Yubikey,
     }
 }
 
@@ -161,7 +174,7 @@ priv fn body_info(app: gatepane.app.App, e: gatepane.store.Entry) -> Option<Body
     })
 }
 
-priv fn full_entry(app: gatepane.app.App, e: gatepane.store.Entry) -> FullEntry {
+priv fn full_entry(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, e: gatepane.store.Entry) -> FullEntry {
     let headers: Vec<Vec<str>> = []
     for h in e.message.headers { headers.push([h.name.clone(), h.value.clone()]) }
     let details = ""
@@ -180,43 +193,13 @@ priv fn full_entry(app: gatepane.app.App, e: gatepane.store.Entry) -> FullEntry 
         expires_at: gatepane.app.time_text(e.expires),
         url: url_of(app, e.id),
         note: e.note.clone(),
+        session: e.session.clone(),
+        strict: gatepane.store.level_of(shelf, app.config, e) is .Yubikey,
         details,
         request: if e.secret is .None { .Some(RequestInfo { method: e.message.method.clone(), url: "https://${e.host}${e.message.target}", headers, body: body_info(app, e) }) } else { .None },
         secret: if e.secret is .Some(wanted) { .Some(SecretInfo { name: wanted.name.clone(), fields: wanted.fields.clone(), asked: wanted.asked.clone() }) } else { .None },
         decided_at: if e.decided is .Some(at) { .Some(gatepane.app.time_text(at)) } else { .None },
         deny_reason: e.deny_reason.clone(),
-    }
-}
-
-priv fn login_needed() -> gatepane.app.Own { gatepane.app.own_error(401, "login_required", "Log in first.") }
-
-/// An API token wins over everything else, so that it never counts as a website login.
-priv fn identify(app: gatepane.app.App, headers: Vec<gatepane.wire.Header>) -> Result<Caller, gatepane.app.Own> {
-    if gatepane.wire.find_header(headers, "Authorization") is .Some(value) {
-        if value.len() < 8 || !value.is_char_boundary(7) || !gatepane.wire.same(value[0..7].clone(), "bearer ") { return .Err(login_needed()) }
-        let digest = std.crypto.sha256(std.bytes.of_str(std.text.trim(value[7..value.len()])))
-        if app.config.api_token is .Some(token) {
-            if std.crypto.ct_eq(digest, token) { return .Ok(Caller { name: "API token", website: false, admin: false }) }
-        }
-        return .Err(login_needed())
-    }
-    match app.config.login {
-        .Demo => .Ok(Caller { name: "demo", website: true, admin: true }),
-        .Header { name, groups, admin_group, approver_group, .. } => {
-            let who = gatepane.wire.find_header(headers, name) ?? ""
-            if who.is_empty() || gatepane.wire.count_header(headers, name) != 1 { return .Err(login_needed()) }
-            let admin = false
-            let approver = false
-            if gatepane.wire.count_header(headers, groups) == 1 {
-                for group in (gatepane.wire.find_header(headers, groups) ?? "").split(",") {
-                    let trimmed = std.text.trim(group)
-                    if trimmed == admin_group { admin = true }
-                    if !approver_group.is_empty() && trimmed == approver_group { approver = true }
-                }
-            }
-            if admin || approver { return .Ok(Caller { name: who.clone(), website: true, admin }) }
-            .Err(gatepane.app.own_error(403, "wrong_group", "Your account isn't in a group that can use Gatepane."))
-        },
     }
 }
 
@@ -255,25 +238,14 @@ priv fn download(data: std.bytes.Bytes, name: str) -> gatepane.app.Own {
     }
 }
 
-/// Refuses changes that another website could have caused.
-priv fn check_change(app: gatepane.app.App, website: bool, req: gatepane.wire.Request) -> Option<gatepane.app.Own> {
+/// Refuses changes that another website could have caused. Apps don't send cookies, so that can't happen to them.
+priv fn check_change(app: gatepane.app.App, browser: bool, req: gatepane.wire.Request) -> Option<gatepane.app.Own> {
     if gatepane.body.media_type(gatepane.wire.find_header(req.headers, "Content-Type") ?? "") != "application/json" {
         return .Some(gatepane.app.own_error(415, "json_needed", "The Content-Type has to be application/json."))
     }
     let origin = gatepane.wire.find_header(req.headers, "Origin")
-    let ok = if origin is .Some(from) { from == app.config.public_url } else { !website }
+    let ok = if origin is .Some(from) { from == app.config.public_url } else { !browser }
     if ok { .None } else { .Some(gatepane.app.own_error(403, "wrong_origin", "This has to come from Gatepane's own website.")) }
-}
-
-/// The optional reason in the body of a denial.
-priv fn reason_of(data: std.bytes.Bytes) -> Option<str> fails { gatepane.data.Invalid } {
-    if data.len() == 0 { return .None }
-    let v = gatepane.data.parse_json(data.view_of())?
-    if !v.is_object() { fail gatepane.data.Invalid { message: "The body has to be an object." } }
-    let reason = std.text.trim(gatepane.data.field_text(v, "reason") ?? "")
-    if reason.is_empty() { return .None }
-    if reason.len() > 2_000 { fail gatepane.data.Invalid { message: "The reason is too long." } }
-    .Some(reason)
 }
 
 priv fn decided_answer(how: gatepane.store.Decided, state: gatepane.store.State) -> gatepane.app.Own {
@@ -284,19 +256,30 @@ priv fn decided_answer(how: gatepane.store.Decided, state: gatepane.store.State)
     }
 }
 
-/// Lets the AI read a secret for as long as the person chose. Only admins can do that for good.
-priv fn grant_secret(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, caller: Caller, id: str, name: str, data: std.bytes.Bytes) -> gatepane.app.Own
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+/// Approves a waiting request. Depending on what the management chose, a security key has to sign that.
+priv fn approve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, req: gatepane.wire.Request, e: gatepane.store.Entry, data: std.bytes.Bytes) -> gatepane.app.Own
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Random }
 {
-    let chosen: Option<gatepane.secrets.Span> = match (try gatepane.data.parse_json(data.view_of())) {
+    let span: Option<gatepane.secrets.Span> = match (try gatepane.data.parse_json(data.view_of())) {
         .Ok(v) => gatepane.secrets.Span.of(gatepane.data.text_or(v, "for", "")),
-        .Err(_) => .None,
+        .Err(fault) => return gatepane.app.own_error(400, "invalid_body", fault.message),
     }
-    let .Some(span) = chosen else { return gatepane.app.own_error(400, "invalid_body", "The approval of a secret needs \"for\": hour, day or always.") }
-    if span is .Always && !caller.admin { return gatepane.app.own_error(403, "admins_only", "Only admins can approve a secret for good.") }
-    let how = gatepane.store.grant(shelf, app.config, id, span) catch { fault => return gatepane.app.own_error(500, "not_saved", fault.message) }
-    if how is .Done { gatepane.app.log_change(caller.name, "secret $name: allowed ${span.text()}") }
-    decided_answer(how, .Granted)
+    if e.secret is .Some(_) && span is .None { return gatepane.app.own_error(400, "invalid_body", "The approval of a secret needs \"for\": hour or day.") }
+    if !(e.state is .Waiting) { return decided_answer(.Late, e.state) }
+    let level = gatepane.store.level_of(shelf, app.config, e)
+    if level is .Yubikey { if gatepane.login.confirm(app, shelf, s, req, data, false) is .Some(own) { return own.clone() } }
+    if level is .Deny { return gatepane.app.own_error(403, "denied_by_rule", "The management blocked this.") }
+    let who = gatepane.login.who(s.caller)
+    let keep = app.config.keep_seconds
+    if e.secret is .Some(wanted) {
+        let .Some(chosen) = span else { return not_found() }
+        let how = gatepane.store.grant(shelf, e.who, e.id, chosen, keep)
+        if how is .Done { gatepane.app.log_change(who, "secret ${wanted.name}: allowed ${chosen.text()}") }
+        return decided_answer(how, .Granted)
+    }
+    let how = gatepane.store.decide(shelf, e.who, e.id, .Sending, keep)
+    gatepane.app.log(who, "website", "POST", req.target, "approve:$how", 0)
+    decided_answer(how, .Sending)
 }
 
 priv fn known_state(name: str) -> bool {
@@ -307,9 +290,10 @@ priv fn known_state(name: str) -> bool {
 }
 
 /// Everything below `/api/requests`, with the path already split.
-priv fn answer_requests(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, caller: Caller, req: gatepane.wire.Request, parts: Vec<str>, query: str, data: std.bytes.Bytes) -> gatepane.app.Own
-    needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs }
+priv fn answer_requests(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, req: gatepane.wire.Request, parts: Vec<str>, query: str, data: std.bytes.Bytes) -> gatepane.app.Own
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Random }
 {
+    let who = s.caller.account.clone()
     let keep = app.config.keep_seconds
     let reading = req.method == "GET" || req.method == "HEAD"
     let wrong = gatepane.app.own_error(405, "method_not_allowed", "This method isn't supported here.")
@@ -321,26 +305,26 @@ priv fn answer_requests(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.st
             if !query.starts_with("state=") || !known_state(query[6..query.len()].clone()) { return gatepane.app.own_error(400, "invalid_filter", "Only ?state= with a known state is supported.") }
             wanted = query[6..query.len()].clone()
         }
-        let (entries, _now) = gatepane.store.changed(shelf, 0, keep)
+        let (entries, _now) = gatepane.store.changed(shelf, who, 0, keep)
         entries.sort_by { (a: gatepane.store.Entry, b: gatepane.store.Entry) -> std.Ordering => b.created.ns.cmp(a.created.ns) }
         let listed: Vec<ListEntry> = []
-        for e in entries { if wanted.is_empty() || e.state.name() == wanted { listed.push(list_entry(app, e)) } }
+        for e in entries { if wanted.is_empty() || e.state.name() == wanted { listed.push(list_entry(app, shelf, e)) } }
         return gatepane.app.own_json(200, std.json.encode(EntryList { requests: listed }))
     }
     let id = parts[3].clone()
     if count == 4 {
         if !reading { return wrong }
-        let .Some(e) = gatepane.store.get(shelf, id, keep) else { return not_found() }
-        return gatepane.app.own_json(200, std.json.encode(full_entry(app, e)))
+        let .Some(e) = gatepane.store.get(shelf, who, id, keep) else { return not_found() }
+        return gatepane.app.own_json(200, std.json.encode(full_entry(app, shelf, e)))
     }
     if count == 5 && parts[4] == "body" {
         if !reading { return wrong }
-        let .Some(e) = gatepane.store.get(shelf, id, keep) else { return not_found() }
+        let .Some(e) = gatepane.store.get(shelf, who, id, keep) else { return not_found() }
         return download(e.message.body, "$id-body")
     }
     if count == 6 && parts[4] == "files" {
         if !reading { return wrong }
-        let .Some(e) = gatepane.store.get(shelf, id, keep) else { return not_found() }
+        let .Some(e) = gatepane.store.get(shelf, who, id, keep) else { return not_found() }
         let files = parts_of(e, true)
         let at = std.text.parse_u64(parts[5]) catch { _ => return not_found() }
         if at >= files.len() { return not_found() }
@@ -348,40 +332,51 @@ priv fn answer_requests(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.st
     }
     if count == 5 && (parts[4] == "approve" || parts[4] == "deny") {
         if req.method != "POST" { return wrong }
-        if check_change(app, caller.website, req) is .Some(own) { return own.clone() }
         if parts[4] == "approve" {
-            if !caller.website { return gatepane.app.own_error(403, "website_login_required", "Only somebody who is logged in to the website can approve.") }
-            let .Some(e) = gatepane.store.peek(shelf, id, keep) else { return not_found() }
-            if e.secret is .Some(wanted) { return grant_secret(app, shelf, caller, id, wanted.name, data) }
-            let how = gatepane.store.decide(shelf, id, .Sending, .None, keep)
-            gatepane.app.log(caller.name, "website", "POST", req.target, "approve:$how", 0)
-            return decided_answer(how, .Sending)
+            let .Some(e) = gatepane.store.peek(shelf, who, id, keep) else { return not_found() }
+            return approve(app, shelf, s, req, e, data)
         }
-        let reason: Option<str> = match (try reason_of(data)) {
-            .Ok(found) => found.clone(),
-            .Err(fault) => return gatepane.app.own_error(400, "invalid_body", fault.message),
-        }
-        let how = gatepane.store.decide(shelf, id, .Denied, reason, keep)
-        gatepane.app.log(caller.name, "website", "POST", req.target, "deny:$how", 0)
+        let how = gatepane.store.decide(shelf, who, id, .Denied, keep)
+        gatepane.app.log(gatepane.login.who(s.caller), "website", "POST", req.target, "deny:$how", 0)
         return decided_answer(how, .Denied)
     }
     not_found()
 }
 
-/// Sends every change of the requests until the client hangs up.
-priv fn stream_events(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, mut c: gatepane.conn.Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+/// `/api/grants`: which secrets the AI may read now, and ending that.
+priv fn answer_grants(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, method: str, parts: Vec<str>) -> gatepane.app.Own
+    needs { std.sys.Clock, std.sys.Stdio }
+{
+    let who = s.caller.account.clone()
+    if parts.len() == 3 && (method == "GET" || method == "HEAD") {
+        let out = GrantList { grants: [] }
+        for g in gatepane.store.granted(shelf, who, app.config.keep_seconds) {
+            out.grants.push(GrantInfo { source: g.source.clone(), entry: g.entry.clone(), name: g.name.clone(), until: gatepane.app.time_text(g.until) })
+        }
+        return gatepane.app.own_json(200, std.json.encode(out))
+    }
+    if parts.len() != 5 || method != "DELETE" { return wrong_method() }
+    let entry = gatepane.body.decode_part(parts[4]) ?? ""
+    if !gatepane.store.revoke(shelf, who, parts[3], entry) { return gatepane.app.own_error(404, "not_found", "The AI can't read this secret anyway.") }
+    gatepane.app.log_change(gatepane.login.who(s.caller), "secret ${parts[3]}/$entry: revoked")
+    gatepane.app.Own { status: 204 }
+}
+
+/// Sends every change of the requests until the client hangs up or the login ends.
+priv fn stream_events(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, mut c: gatepane.conn.Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\nretry: 2000\n\n"
     if (try c.write_all(std.bytes.of_str(head), gatepane.app.from_now(gatepane.app.IDLE))) is .Err(_) { return }
     let seen: u64 = 0
     let first = true
     let spoke = std.sys.Clock.now()
     while true {
-        let (entries, _now) = gatepane.store.changed(shelf, seen, app.config.keep_seconds)
+        if gatepane.store.people(shelf).caller(s.hash, std.sys.Clock.wall()) is .None { return }
+        let (entries, _now) = gatepane.store.changed(shelf, s.caller.account, seen, app.config.keep_seconds)
         let out = ""
         for e in entries {
             seen = std.num.max(seen, e.change)
             if first && !(e.state is .Waiting) { continue }
-            out.push("event: request\ndata: ${std.json.encode(list_entry(app, e))}\n\n")
+            out.push("event: request\ndata: ${std.json.encode(list_entry(app, shelf, e))}\n\n")
         }
         first = false
         if out.is_empty() && std.sys.Clock.now() - spoke > HEARTBEAT { out.push(": still here\n\n") }
@@ -393,24 +388,7 @@ priv fn stream_events(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.stor
     }
 }
 
-priv fn host_of(url: str) -> str {
-    let at = url.find("://") ?? 0
-    url[std.num.min(at + 3, url.len())..url.len()].clone()
-}
-
 priv fn wrong_method() -> gatepane.app.Own { gatepane.app.own_error(405, "method_not_allowed", "This method isn't supported here.") }
-
-@derive(std.Json)
-priv struct MeAnswer {
-    name: str,
-    admin: bool,
-    logout_url: str,
-}
-
-priv fn me(app: gatepane.app.App, caller: Caller) -> gatepane.app.Own {
-    let logout_url = if app.config.login is .Header { logout_url: found, .. } { found.clone() } else { "" }
-    gatepane.app.own_json(200, std.json.encode(MeAnswer { name: caller.name.clone(), admin: caller.admin, logout_url }))
-}
 
 /// Answers one request. `None` means the connection is over.
 priv fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, req: gatepane.wire.Request, data: std.bytes.Bytes, mut c: gatepane.conn.Conn) -> Option<gatepane.app.Own>
@@ -422,35 +400,44 @@ priv fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store
     let reading = req.method == "GET" || req.method == "HEAD"
     if path == "/health" { return .Some(gatepane.app.own_json(200, std.json.encode(HealthAnswer { status: "ok" }))) }
     // Another name for this address would let a foreign website read the answers.
-    if gatepane.wire.count_header(req.headers, "Host") != 1 || !gatepane.wire.same(gatepane.wire.find_header(req.headers, "Host") ?? "", host_of(app.config.public_url)) {
+    if gatepane.wire.count_header(req.headers, "Host") != 1 || !gatepane.wire.same(gatepane.wire.find_header(req.headers, "Host") ?? "", app.config.host()) {
         return .Some(gatepane.app.own_error(403, "wrong_host", "Open Gatepane at ${app.config.public_url}."))
     }
-    let caller: Caller = match identify(app, req.headers) {
-        .Ok(found) => found,
-        .Err(own) => return .Some(own),
-    }
     let parts = path.split("/")
-    if parts.len() >= 3 && parts[1] == "api" && parts[2] == "requests" { return .Some(answer_requests(app, shelf, caller, req, parts, query, data)) }
-    let managing = path.starts_with("/api/services") || path.starts_with("/api/secrets") || path == "/api/setup"
-    if caller.website && !caller.admin && (managing || path == "/manage" || path.starts_with("/manage/")) {
-        return .Some(gatepane.app.own_error(403, "admins_only", "Only admins can change what the AI may do."))
+    if parts.len() < 3 || parts[1] != "api" { return .Some(if reading { static_file(app, path) } else { wrong_method() }) }
+    if parts[2] == "login" || parts[2] == "link" {
+        if req.method != "POST" { return .Some(wrong_method()) }
+        if check_change(app, false, req) is .Some(own) { return .Some(own) }
+        return .Some(gatepane.login.answer_open(app, shelf, path, data))
     }
-    if managing { return .Some(gatepane.admin.answer(app, shelf, caller.name, caller.website, check_change(app, caller.website, req), req.method, parts, data)) }
-    if !reading { return .Some(wrong_method()) }
-    if path == "/api/me" { return .Some(me(app, caller)) }
-    if path == "/api/events" {
-        if req.method == "GET" { stream_events(app, shelf, mut c) }
+    let managing = parts[2] == "manage"
+    let .Some(s) = gatepane.login.session(shelf, req, managing) else { return .Some(gatepane.login.needed()) }
+    if !reading { if check_change(app, s.browser, req) is .Some(own) { return .Some(own) } }
+    let rest: Vec<str> = []
+    let skipped: u64 = if managing { 3 } else { 2 }
+    for i in skipped..parts.len() { rest.push(parts[i].clone()) }
+    if gatepane.login.answer_own(app, shelf, s, req, rest, data) is .Some(own) { return .Some(own) }
+    if managing { return .Some(gatepane.admin.answer(app, shelf, s, req, rest, data)) }
+    if parts[2] == "requests" { return .Some(answer_requests(app, shelf, s, req, parts, query, data)) }
+    if parts[2] == "grants" { return .Some(answer_grants(app, shelf, s, req.method, parts)) }
+    if path == "/api/connect" && req.method == "POST" { return gatepane.helper.connect(app, shelf, s, mut c) }
+    if path == "/api/events" && req.method == "GET" {
+        stream_events(app, shelf, s, mut c)
         return .None
     }
-    .Some(static_file(app, path))
+    .Some(gatepane.app.own_error(404, "not_found", "There's nothing here."))
 }
 
-/// There are two pages, one for approvals and one for management. Their scripts look at the address.
+/// The pages have nothing secret in them, so everybody gets them. Their scripts look at the address and ask the API.
 priv fn static_file(app: gatepane.app.App, path: str) -> gatepane.app.Own {
     let parts = path.split("/")
     let name = if path == "/" || (parts.len() == 3 && parts[1] == "requests") {
         "index.html"
-    } else if path == "/manage" || path == "/manage/secrets" || (parts.len() == 4 && parts[1] == "manage" && parts[2] == "services") {
+    } else if path == "/login" || path == "/setup" {
+        "login.html"
+    } else if path == "/account" {
+        "account.html"
+    } else if path == "/manage" || path == "/manage/secrets" || path == "/manage/people" || (parts.len() == 4 && parts[1] == "manage" && parts[2] == "services") {
         "manage.html"
     } else if !path.starts_with("/") || path.ends_with(".html") {
         ""

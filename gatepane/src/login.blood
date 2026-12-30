@@ -1,0 +1,326 @@
+/// The part of the website's API for logging in, invite links, security keys and signed changes.
+namespace gatepane.login
+
+/// What a login gives to a browser. The prefix makes sure that no other website can set it.
+priv const COOKIE: str = "__Host-gatepane"
+priv const MANAGEMENT_COOKIE: str = "__Host-gatepane-management"
+/// Has the signature of a change, as base64url of the JSON that WebAuthn gives.
+priv const CONFIRMATION: str = "Gatepane-Confirmation"
+
+/// Somebody who is logged in, and how.
+pub struct Session {
+    pub caller: gatepane.people.Caller,
+    pub hash: str,
+    /// From a cookie, so other websites could cause requests with it.
+    pub browser: bool,
+}
+
+/// What a browser needs for asking a security key.
+@derive(std.Json)
+priv struct Challenge {
+    challenge: str,
+    rp_id: str,
+}
+
+@derive(std.Json)
+priv struct NewKeyChallenge {
+    challenge: str,
+    rp_id: str,
+    /// Whose key it will be.
+    account: str,
+    title: str,
+    management: bool,
+    /// Keys that are registered already.
+    known: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct ConfirmationNeeded {
+    error: str,
+    message: str,
+    challenge: str,
+    rp_id: str,
+    /// The keys that count.
+    keys: Vec<str>,
+    /// Whether the key has to ask for its PIN.
+    pin: bool,
+}
+
+@derive(std.Json)
+priv struct LoginAnswer {
+    account: str,
+    management: bool,
+    until: str,
+    /// Only for apps. Browsers get a cookie instead, which scripts can't read.
+    token: Option<str>,
+}
+
+@derive(std.Json)
+priv struct MeAnswer {
+    account: str,
+    title: str,
+    management: bool,
+    until: str,
+    /// Whether `/api/connect` can work.
+    connects: bool,
+}
+
+@derive(std.Json)
+priv struct KeyInfo {
+    id: str,
+    name: str,
+    added: str,
+}
+
+@derive(std.Json)
+priv struct KeyList {
+    keys: Vec<KeyInfo>,
+}
+
+priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
+
+pub fn needed() -> gatepane.app.Own { gatepane.app.own_error(401, "login_required", "Log in first.") }
+
+priv fn refused(fault: gatepane.data.Invalid) -> gatepane.app.Own { gatepane.app.own_error(400, "refused", fault.message) }
+
+pub fn title_of(app: gatepane.app.App, account: str) -> str {
+    if app.config.devbox_named(account) is .Some(d) { d.title.clone() } else { "Management" }
+}
+
+/// For the log: whose key did something.
+pub fn who(caller: gatepane.people.Caller) -> str { "${caller.account} (${caller.key})" }
+
+priv fn cookie_value(req: gatepane.wire.Request, name: str) -> Option<str> {
+    for h in req.headers {
+        if !gatepane.wire.same(h.name, "Cookie") { continue }
+        for part in h.value.split(";") {
+            let one = std.text.trim(part)
+            if one.starts_with("$name=") { return .Some(one[name.len() + 1..one.len()].clone()) }
+        }
+    }
+    .None
+}
+
+/// Who is asking. A login for the management counts only there, and one for a devbox only for the rest.
+pub fn session(shelf: std.sync.Mutex<gatepane.store.Store>, req: gatepane.wire.Request, management: bool) -> Option<Session> needs { std.sys.Clock } {
+    let browser = true
+    let token = cookie_value(req, if management { MANAGEMENT_COOKIE } else { COOKIE }) ?? ""
+    if gatepane.wire.find_header(req.headers, "Authorization") is .Some(value) {
+        if value.len() < 8 || !value.is_char_boundary(7) || !gatepane.wire.same(value[0..7].clone(), "bearer ") { return .None }
+        browser = false
+        token = std.text.trim(value[7..value.len()])
+    }
+    if token.is_empty() { return .None }
+    let hash = gatepane.people.hash_of(token)
+    let .Some(caller) = gatepane.store.people(shelf).caller(hash, std.sys.Clock.wall()) else { return .None }
+    if (caller.account == gatepane.people.MANAGEMENT) != management { return .None }
+    .Some(Session { caller, hash, browser })
+}
+
+priv fn purpose_of(s: Session, req: gatepane.wire.Request, data: std.bytes.Bytes) -> str {
+    "change\n${s.caller.account}\n${req.method}\n${req.target}\n${std.enc.hex_32(std.crypto.sha256(data.view_of()))}"
+}
+
+/// Checks that a security key of this account signed exactly this change: the method, the address and the body. Otherwise,
+/// the answer has the challenge for it, and the browser sends the same request again with the signature.
+pub fn confirm(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: Session, req: gatepane.wire.Request, data: std.bytes.Bytes, pin: bool) -> Option<gatepane.app.Own>
+    needs { std.sys.Clock, std.sys.Random }
+{
+    let purpose = purpose_of(s, req, data)
+    try {
+        if gatepane.wire.find_header(req.headers, CONFIRMATION) is .Some(given) {
+            let a = gatepane.passkey.read_assertion(gatepane.data.parse_json(gatepane.passkey.decode(given)?.view_of())?)?
+            let .Some((account, key)) = gatepane.store.people(shelf).key(a.id) else { fail bad("This security key isn't registered here.") }
+            if account != s.caller.account { fail bad("This security key belongs to somebody else.") }
+            gatepane.passkey.check(app, shelf, key.point, a, purpose, pin)?
+            return .None
+        }
+        let keys: Vec<str> = []
+        if gatepane.store.people(shelf).account(s.caller.account) is .Some(account) { for k in account.keys { keys.push(k.id.clone()) } }
+        let out = gatepane.app.own_json(403, std.json.encode(ConfirmationNeeded {
+            error: "confirmation_needed",
+            message: "This needs your security key.",
+            challenge: gatepane.passkey.challenge(app, purpose)?,
+            rp_id: app.config.rp_id(),
+            keys,
+            pin,
+        }))
+        out.headers.push(gatepane.app.header("Gatepane", "confirmation_needed"))
+        .Some(out)
+    } catch { fault => .Some(refused(fault)) }
+}
+
+priv fn cookie(account: str, token: str, seconds: u64) -> gatepane.wire.Header {
+    let name = if account == gatepane.people.MANAGEMENT { MANAGEMENT_COOKIE } else { COOKIE }
+    gatepane.app.header("Set-Cookie", "$name=$token; Path=/; Max-Age=$seconds; Secure; HttpOnly; SameSite=Strict")
+}
+
+/// Logs in whoever just proved to have this key.
+priv fn open(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, account: str, key: str, for_app: bool) -> gatepane.app.Own
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { gatepane.data.Invalid }
+{
+    let token = gatepane.people.new_token()?
+    let hash = gatepane.people.hash_of(token)
+    let now = std.sys.Clock.wall()
+    gatepane.store.change_people(shelf, app.config) { mut p => p.log_in(account, key, hash, now) }?
+    let .Some(caller) = gatepane.store.people(shelf).caller(hash, now) else { fail bad("This security key was just removed.") }
+    gatepane.app.log_change(who(caller), if for_app { "logged in with an app" } else { "logged in" })
+    let out = gatepane.app.own_json(200, std.json.encode(LoginAnswer {
+        account: account.clone(),
+        management: account == gatepane.people.MANAGEMENT,
+        until: gatepane.app.time_text(caller.until),
+        token: if for_app { .Some(token.clone()) } else { .None },
+    }))
+    if !for_app { out.headers.push(cookie(account, token, gatepane.people.seconds_for(account))) }
+    out
+}
+
+priv fn start(app: gatepane.app.App) -> gatepane.app.Own needs { std.sys.Clock, std.sys.Random } fails { gatepane.data.Invalid } {
+    gatepane.app.own_json(200, std.json.encode(Challenge { challenge: gatepane.passkey.challenge(app, "login")?, rp_id: app.config.rp_id() }))
+}
+
+priv fn finish(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, v: std.json.Value) -> gatepane.app.Own
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { gatepane.data.Invalid }
+{
+    let a = gatepane.passkey.read_assertion(v)?
+    let .Some((account, key)) = gatepane.store.people(shelf).key(a.id) else { fail bad("This security key isn't registered here. Ask for a new link if it should be.") }
+    gatepane.passkey.check(app, shelf, key.point, a, "login", true)?
+    open(app, shelf, account, key.id, v.get_view("app") is .Some(.Bool(true)))?
+}
+
+/// Whose link this is.
+priv fn invited(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, hash: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { gatepane.data.Invalid } {
+    let now = std.sys.Clock.wall()
+    if gatepane.store.people(shelf).invited(hash, now) is .Some(account) { return account.clone() }
+    if gatepane.people.is_written_link(app.config, hash, now) { return gatepane.people.MANAGEMENT }
+    fail bad("This link was used already or is too old. Ask for a new one.")
+}
+
+priv fn new_key(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, account: str, purpose: str) -> gatepane.app.Own needs { std.sys.Clock, std.sys.Random } fails { gatepane.data.Invalid } {
+    let known: Vec<str> = []
+    if gatepane.store.people(shelf).account(account) is .Some(found) { for k in found.keys { known.push(k.id.clone()) } }
+    gatepane.app.own_json(200, std.json.encode(NewKeyChallenge {
+        challenge: gatepane.passkey.challenge(app, purpose)?,
+        rp_id: app.config.rp_id(),
+        account: account.clone(),
+        title: title_of(app, account),
+        management: account == gatepane.people.MANAGEMENT,
+        known,
+    }))
+}
+
+priv fn name_of(v: std.json.Value) -> str fails { gatepane.data.Invalid } {
+    let name = std.text.trim(gatepane.data.text_or(v, "name", ""))
+    if name.is_empty() || name.len() > 60 { fail bad("The security key needs a name with at most 60 characters.") }
+    for b in std.bytes.of_str(name) { if b < 32 || b == 127 { fail bad("The name contains a control character.") } }
+    name
+}
+
+/// Registers the key of somebody with a link, which works only once, and logs them in.
+priv fn accept(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, v: std.json.Value) -> gatepane.app.Own
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { gatepane.data.Invalid }
+{
+    let hash = gatepane.people.hash_of(gatepane.data.need_text(v, "link", "The request")?)
+    let account = invited(app, shelf, hash)?
+    let name = name_of(v)?
+    let fresh = gatepane.passkey.register(app, shelf, v, "link\n$hash")?
+    let now = std.sys.Clock.wall()
+    gatepane.store.change_people(shelf, app.config) { mut p =>
+        // Somebody could have used the same link in the meantime.
+        if p.invited(hash, now) is .Some(_) {
+            p.end_link(account)
+        } else {
+            if !gatepane.people.is_written_link(app.config, hash, now) { fail bad("This link was used already.") }
+            gatepane.people.remove_written_link(app.config)?
+        }
+        p.add_key(account, fresh, name, now)?
+    }?
+    gatepane.app.log_change("$account ($name)", "registered a security key with a link")
+    open(app, shelf, account, fresh.id, false)?
+}
+
+/// Everything that works without a login: `/api/login` and `/api/link`. Without a signature or a link, nothing happens here.
+pub fn answer_open(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, path: str, data: std.bytes.Bytes) -> gatepane.app.Own
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
+{
+    try {
+        if path == "/api/login/start" { return start(app)? }
+        let v = gatepane.data.parse_json(data.view_of())?
+        if !v.is_object() { fail bad("The body has to be an object.") }
+        match path {
+            "/api/login" => finish(app, shelf, v)?,
+            "/api/link/start" => {
+                let hash = gatepane.people.hash_of(gatepane.data.need_text(v, "link", "The request")?)
+                new_key(app, shelf, invited(app, shelf, hash)?, "link\n$hash")?
+            },
+            "/api/link" => accept(app, shelf, v)?,
+            _ => gatepane.app.own_error(404, "not_found", "There's nothing here."),
+        }
+    } catch { fault => refused(fault) }
+}
+
+priv fn list_keys(shelf: std.sync.Mutex<gatepane.store.Store>, account: str) -> gatepane.app.Own {
+    let out = KeyList { keys: [] }
+    if gatepane.store.people(shelf).account(account) is .Some(found) {
+        for k in found.keys { out.keys.push(KeyInfo { id: k.id.clone(), name: k.name.clone(), added: gatepane.app.time_text(k.added) }) }
+    }
+    gatepane.app.own_json(200, std.json.encode(out))
+}
+
+priv fn add_key(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: Session, data: std.bytes.Bytes) -> gatepane.app.Own
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { gatepane.data.Invalid }
+{
+    let v = gatepane.data.parse_json(data.view_of())?
+    let name = name_of(v)?
+    let fresh = gatepane.passkey.register(app, shelf, v, "key\n${s.hash}")?
+    let now = std.sys.Clock.wall()
+    gatepane.store.change_people(shelf, app.config) { mut p => p.add_key(s.caller.account, fresh, name, now)? }?
+    gatepane.app.log_change(who(s.caller), "added the security key $name")
+    gatepane.app.Own { status: 204 }
+}
+
+/// What every account has: `me`, `keys` and `logout`. `None` if it's something else. The caller of this already refused
+/// changes that another website could have caused.
+pub fn answer_own(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: Session, req: gatepane.wire.Request, rest: Vec<str>, data: std.bytes.Bytes) -> Option<gatepane.app.Own>
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
+{
+    let account = s.caller.account.clone()
+    let reading = req.method == "GET" || req.method == "HEAD"
+    let posting = req.method == "POST"
+    let place = std.text.join(rest, "/")
+    try {
+        if place == "me" && reading {
+            return .Some(gatepane.app.own_json(200, std.json.encode(MeAnswer {
+                account: account.clone(),
+                title: title_of(app, account),
+                management: account == gatepane.people.MANAGEMENT,
+                until: gatepane.app.time_text(s.caller.until),
+                connects: if app.config.devbox_named(account) is .Some(d) { !d.url.is_empty() } else { false },
+            })))
+        }
+        if (place == "logout" || place == "logout/all") && posting {
+            let one: Option<str> = if place == "logout" { .Some(s.hash.clone()) } else { .None }
+            gatepane.store.change_people(shelf, app.config) { mut p => p.log_out(account, one) }?
+            gatepane.app.log_change(who(s.caller), if one is .None { "logged out everywhere" } else { "logged out" })
+            let out = gatepane.app.Own { status: 204 }
+            out.headers.push(cookie(account, "", 0))
+            return .Some(out)
+        }
+        if place == "keys" && reading { return .Some(list_keys(shelf, account)) }
+        // A key that's registered already has to sign this. The new one then uses the challenge that this gives.
+        if place == "keys/start" && posting {
+            if confirm(app, shelf, s, req, data, true) is .Some(own) { return .Some(own.clone()) }
+            return .Some(new_key(app, shelf, account, "key\n${s.hash}")?)
+        }
+        if place == "keys" && posting { return .Some(add_key(app, shelf, s, data)?) }
+        if rest.len() == 2 && rest[0] == "keys" && req.method == "DELETE" {
+            if confirm(app, shelf, s, req, data, true) is .Some(own) { return .Some(own.clone()) }
+            let id = rest[1].clone()
+            let name = if gatepane.store.people(shelf).key(id) is .Some((_, key)) { key.name.clone() } else { "" }
+            gatepane.store.change_people(shelf, app.config) { mut p => p.remove_key(account, id)? }?
+            gatepane.app.log_change(who(s.caller), "removed the security key $name")
+            return .Some(gatepane.app.Own { status: 204 })
+        }
+        .None
+    } catch { fault => .Some(refused(fault)) }
+}

@@ -7,7 +7,10 @@ namespace gatepane.rules
 @derive(Copy, Eq, Show)
 pub enum Then {
     Allow,
+    /// Somebody has to approve each request, with a click.
     Approval,
+    /// Whoever approves it has to touch their security key, too.
+    Yubikey,
     Deny,
 }
 
@@ -15,7 +18,18 @@ pub fn Then.name(t: Then) -> str {
     match t {
         .Allow => "allow",
         .Approval => "approval",
+        .Yubikey => "yubikey",
         .Deny => "deny",
+    }
+}
+
+/// The stricter, the higher.
+pub fn Then.rank(t: Then) -> u64 {
+    match t {
+        .Allow => 0,
+        .Approval => 1,
+        .Yubikey => 2,
+        .Deny => 3,
     }
 }
 
@@ -23,6 +37,7 @@ pub fn then_of(name: str) -> Option<Then> {
     match name {
         "allow" => .Some(.Allow),
         "approval" => .Some(.Approval),
+        "yubikey" => .Some(.Yubikey),
         "deny" => .Some(.Deny),
         _ => .None,
     }
@@ -313,9 +328,9 @@ priv fn judge(actions: Vec<Action>, chosen: Vec<Then>, service: str, asked: Aske
     for m in mine {
         let action = actions[m.action]
         if chosen[m.action] is .Deny { return .Denied { action: action.name.clone(), message: "\"${action.text}\" isn't allowed in $service. Tell the user if you need it." } }
-        if chosen[m.action] is .Approval && !(chosen[strictest.action] is .Approval) { strictest = m.clone() }
+        if chosen[m.action].rank() > chosen[strictest.action].rank() { strictest = m.clone() }
     }
-    let approval = chosen[strictest.action] is .Approval
+    let approval = !(chosen[strictest.action] is .Allow)
     let body: std.json.Value = std.json.Value.Null
     for m in mine {
         let problems: Vec<gatepane.schema.Problem> = []

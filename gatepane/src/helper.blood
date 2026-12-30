@@ -1,0 +1,191 @@
+/// Talks to the small program in each devbox, `devbox/rootfs/usr/local/bin/gatepane-helper`. It does two things:
+///
+/// - It connects an app with OpenCode, without a login of its own there. OpenCode gives a code that works once, and the helper
+///   passes it on. Gatepane never gets to know OpenCode's password.
+/// - It finds the conversation behind a request, so that Voxpane can show the approval there.
+///
+/// The AI controls its devbox, so it could answer instead of the helper. That only changes where an approval shows up, or breaks
+/// connecting apps.
+namespace gatepane.helper
+
+/// Something that the helper has to do.
+pub struct Task {
+    pub id: str,
+    pub devbox: str,
+    /// The port that a program in the devbox sends from. Without one, somebody wants to connect an app.
+    pub port: Option<u64>,
+    /// The helper knows about it.
+    pub told: bool,
+    pub result: Option<Result>,
+    /// On the monotonic clock.
+    pub ends: u64,
+}
+
+pub enum Result {
+    Code { text: str, seconds: u64 },
+    /// Empty if the program belongs to no conversation.
+    Session { id: str },
+}
+
+/// When the helper of a devbox was there last.
+pub struct Seen {
+    pub devbox: str,
+    pub at: u64,
+}
+
+@derive(std.Json)
+priv struct Wanted {
+    id: str,
+    port: Option<u64>,
+}
+
+@derive(std.Json)
+priv struct Connection {
+    /// Where the devbox is. It comes from the configuration, because the AI could send people anywhere.
+    url: str,
+    code: str,
+    expires_in: u64,
+}
+
+priv const SECOND: u64 = 1_000_000_000
+/// How long a person waits for the code, and a program for the lookup of its conversation.
+priv const PATIENCE: u64 = 15 * SECOND
+priv const LOOKUP: u64 = 2 * SECOND
+/// How long the helper waits for something to do, before it asks again.
+priv const SHIFT: u64 = 60 * SECOND
+/// The helper is away between two questions, but not for longer than this.
+priv const AWAY: u64 = 3 * SECOND
+priv const LOOK_EVERY: u64 = 50_000_000
+priv const MAX_WAITING: u64 = 5
+
+priv fn see(mut s: gatepane.store.Store, devbox: str, now: u64) {
+    for i in 0..s.helpers.len() {
+        if s.helpers[i].devbox == devbox {
+            s.helpers[i].at = now
+            return
+        }
+    }
+    s.helpers.push(Seen { devbox: devbox.clone(), at: now })
+}
+
+/// `GET /helper` from the devbox: waits until there is something to do. 204 means that there was nothing. `None` means it hung up.
+pub fn next(shelf: std.sync.Mutex<gatepane.store.Store>, devbox: str, mut c: gatepane.conn.Conn) -> Option<gatepane.app.Own> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let ends = std.sys.Clock.now() + SHIFT
+    while std.sys.Clock.now() < ends {
+        let now = std.sys.Clock.now()
+        let found = shelf.with { mut s =>
+            see(mut s, devbox, now)
+            for i in 0..s.tasks.len() {
+                if s.tasks[i].devbox != devbox || s.tasks[i].told || s.tasks[i].ends <= now { continue }
+                s.tasks[i].told = true
+                return Option.Some(Wanted { id: s.tasks[i].id.clone(), port: s.tasks[i].port })
+            }
+            let none: Option<Wanted> = .None
+            none
+        }
+        if found is .Some(wanted) { return .Some(gatepane.app.own_json(200, std.json.encode(wanted))) }
+        if c.hung_up(LOOK_EVERY) { return .None }
+    }
+    .Some(gatepane.app.Own { status: 204 })
+}
+
+priv fn refused(message: str) -> gatepane.app.Own { gatepane.app.own_error(400, "invalid_body", message) }
+
+/// Both end up in links or in other programs.
+priv fn is_plain(text: str) -> bool {
+    for b in std.bytes.of_str(text) {
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return false }
+    }
+    text.len() <= 200
+}
+
+/// `POST /helper/{id}` from the devbox: what OpenCode's `/api/pair` answered, or `{"session": "ses_..."}`.
+pub fn give(shelf: std.sync.Mutex<gatepane.store.Store>, devbox: str, id: str, data: std.bytes.Bytes) -> gatepane.app.Own needs { std.sys.Clock } {
+    let v = gatepane.data.parse_json(data.view_of()) catch { fault => return refused(fault.message) }
+    let code = gatepane.data.text_or(v, "code", "")
+    let session = gatepane.data.text_or(v, "session", "")
+    let empty = code.is_empty() && v.get_view("session") is .None
+    if empty || !is_plain(code) || !is_plain(session) || (!code.is_empty() && code.len() < 8) { return refused("This isn't a code or a session.") }
+    let seconds: u64 = if v.get_view("expires_in") is .Some(found) { found.as_u64() ?? 0 } else { 0 }
+    let now = std.sys.Clock.now()
+    let done = shelf.with { mut s =>
+        see(mut s, devbox, now)
+        for i in 0..s.tasks.len() {
+            if s.tasks[i].id != id || s.tasks[i].devbox != devbox || s.tasks[i].ends <= now || s.tasks[i].result is .Some(_) { continue }
+            if s.tasks[i].port is .Some(_) {
+                s.tasks[i].result = .Some(.Session { id: session.clone() })
+            } else {
+                if code.is_empty() { return false }
+                s.tasks[i].result = .Some(.Code { text: code.clone(), seconds: std.num.min(seconds, 3_600) })
+            }
+            return true
+        }
+        false
+    }
+    if done { gatepane.app.Own { status: 204 } } else { gatepane.app.own_error(404, "not_found", "Nobody waits for this anymore.") }
+}
+
+/// Takes the result of a task, once it's there.
+priv fn take(shelf: std.sync.Mutex<gatepane.store.Store>, id: str) -> Option<Result> {
+    shelf.with { mut s =>
+        let out: Option<Result> = .None
+        for t in s.tasks { if t.id == id { out = t.result.clone() } }
+        if out is .Some(_) { s.tasks.retain { t => t.id != id } }
+        out
+    }
+}
+
+/// The conversation of the program that sends from this port, while its connection is open. `None` if it can't be found.
+pub fn session_of(shelf: std.sync.Mutex<gatepane.store.Store>, devbox: str, port: u64) -> Option<str> needs { std.sys.Clock, std.sys.Random } {
+    if port == 0 { return .None }
+    let id = gatepane.people.new_token() catch { _ => return .None }
+    let started = std.sys.Clock.now()
+    let ends = started + LOOKUP
+    let helped = shelf.with { mut s =>
+        s.tasks.retain { t => started < t.ends }
+        let there = false
+        for one in s.helpers { if one.devbox == devbox && started < one.at + AWAY { there = true } }
+        if there { s.tasks.push(Task { id: id.clone(), devbox: devbox.clone(), port: .Some(port), told: false, result: .None, ends }) }
+        there
+    }
+    if !helped { return .None }
+    while std.sys.Clock.now() < ends {
+        if take(shelf, id) is .Some(result) {
+            if result is .Session { id: found } { if !found.is_empty() { return .Some(found.clone()) } }
+            return .None
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+    }
+    .None
+}
+
+/// `POST /api/connect` from a person: gets a code for their own devbox. `None` means they hung up.
+pub fn connect(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, mut c: gatepane.conn.Conn) -> Option<gatepane.app.Own>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let devbox = s.caller.account.clone()
+    let url = if app.config.devbox_named(devbox) is .Some(d) { d.url.clone() } else { "" }
+    if url.is_empty() { return .Some(gatepane.app.own_error(404, "no_address", "Gatepane doesn't know the address of this devbox.")) }
+    let id = gatepane.people.new_token() catch { fault => return .Some(gatepane.app.own_error(500, "no_randomness", fault.message)) }
+    let ends = std.sys.Clock.now() + PATIENCE
+    let accepted = shelf.with { mut store =>
+        let now = std.sys.Clock.now()
+        store.tasks.retain { t => now < t.ends }
+        let waiting: u64 = 0
+        for t in store.tasks { if t.devbox == devbox && t.port is .None { waiting += 1 } }
+        if waiting >= MAX_WAITING { return false }
+        store.tasks.push(Task { id: id.clone(), devbox: devbox.clone(), port: .None, told: false, result: .None, ends })
+        true
+    }
+    if !accepted { return .Some(gatepane.app.own_error(429, "too_many_waiting", "Wait a few seconds and try again.")) }
+    while std.sys.Clock.now() < ends {
+        if take(shelf, id) is .Some(result) {
+            if result is .Code { text, seconds } {
+                gatepane.app.log_change(gatepane.login.who(s.caller), "got a code to connect an app with the devbox")
+                return .Some(gatepane.app.own_json(200, std.json.encode(Connection { url, code: text.clone(), expires_in: seconds })))
+            }
+        }
+        if c.hung_up(LOOK_EVERY) { return .None }
+    }
+    .Some(gatepane.app.own_error(504, "devbox_unreachable", "Your devbox didn't answer. Is it running?"))
+}

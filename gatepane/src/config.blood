@@ -8,22 +8,24 @@ pub struct Upstream {
     pub ca: str,
 }
 
-/// How the website knows who somebody is.
-pub enum Login {
-    /// The login in front of the website passes on the name and the groups in headers. `admin_group` may approve and
-    /// change everything, `approver_group` may only approve. Without a name, there's no such group.
-    /// Everybody else could write these headers too, so the website needs a network interface of its own.
-    Header { name: str, groups: str, admin_group: str, approver_group: str, logout_url: str },
-    /// Everybody gets in. Only for trying it out.
-    Demo,
+/// The machine of one person with their AI.
+pub struct Devbox {
+    /// For URLs and the log.
+    pub name: str,
+    /// What the website calls it, usually its person.
+    pub title: str,
+    /// Where the programs in it arrive, because for them the services' names lead to Gatepane. `interface:port` is for
+    /// everybody in that network and nobody else, so each devbox needs a network of its own. `address:port` is for tests.
+    pub listen: str,
+    /// Where people's apps reach its OpenCode. Empty means that Gatepane can't connect them.
+    pub url: str,
 }
 
 pub struct Config {
     pub public_url: str,
     pub agent_host: str,
-    /// `address:port`, or `interface:port` for everybody in that network and nobody else.
-    /// The AI's programs arrive here, because for them the services' names lead to Gatepane.
-    pub https_listen: str,
+    pub devboxes: Vec<Devbox>,
+    /// `address:port`, or `interface:port` like for the devboxes.
     pub web_listen: str,
     /// Where Prometheus gets its numbers, without a login.
     pub metrics_listen: Option<str>,
@@ -33,12 +35,9 @@ pub struct Config {
     pub data_dir: str,
     /// The files of the website.
     pub web_dir: str,
-    pub login: Login,
     /// How long a request waits for a decision, and how long results are kept, in seconds.
     pub approval_seconds: u64,
     pub keep_seconds: u64,
-    /// The hash of the token for programs that list and deny requests.
-    pub api_token: Option<[u8; 32]>,
     /// The keys of the services. The AI never gets them.
     pub service_keys: Vec<gatepane.keys.Key>,
     /// Where the secrets are that the AI gets after an approval.
@@ -67,20 +66,29 @@ priv fn read_secret(path: str) -> str needs { std.sys.Fs } fails { gatepane.data
     secret
 }
 
-priv fn read_login(v: std.json.Value) -> Login fails { gatepane.data.Invalid } {
-    gatepane.data.only(v, ["header", "groups_header", "admin_group", "approver_group", "logout_url", "demo"], "login")?
-    if v.get_view("demo") is .Some(_) {
-        if gatepane.data.names_of(v).len() > 1 { fail bad("login can't have anything besides demo.") }
-        if !(v.get_view("demo") is .Some(.Bool(true))) { fail bad("login.demo can only be true.") }
-        return .Demo
+/// Reads the devboxes. Two in the same network couldn't be told apart: with root, one could take the other's address.
+priv fn read_devboxes(v: std.json.Value) -> Vec<Devbox> fails { gatepane.data.Invalid } {
+    let out: Vec<Devbox> = []
+    let interfaces: Vec<str> = []
+    for name in gatepane.data.names_of(v) {
+        let place = "devboxes.$name"
+        for b in std.bytes.of_str(name) {
+            if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { fail bad("$place can only have small letters, digits and hyphens.") }
+        }
+        if name == gatepane.people.MANAGEMENT { fail bad("No devbox can be called $name.") }
+        let entry = gatepane.data.map_at(v, name)
+        gatepane.data.only(entry, ["title", "listen", "url"], place)?
+        let listen = gatepane.data.need_text(entry, "listen", place)?
+        if interface_of(listen) is .Some(own) {
+            if interfaces.contains(own) { fail bad("$place needs a network interface of its own.") }
+            interfaces.push(own)
+        }
+        let url = gatepane.data.text_or(entry, "url", "")
+        if !url.is_empty() && (!url.starts_with("https://") || url.ends_with("/")) { fail bad("$place.url has to start with https:// and can't end with a slash.") }
+        out.push(Devbox { name: name.clone(), title: gatepane.data.text_or(entry, "title", name), listen, url })
     }
-    .Header {
-        name: gatepane.data.need_text(v, "header", "login")?,
-        groups: gatepane.data.text_or(v, "groups_header", "Remote-Groups"),
-        admin_group: gatepane.data.need_text(v, "admin_group", "login")?,
-        approver_group: gatepane.data.text_or(v, "approver_group", ""),
-        logout_url: gatepane.data.text_or(v, "logout_url", ""),
-    }
+    if out.is_empty() { fail bad("The configuration needs devboxes.") }
+    out
 }
 
 /// The network interface in `name:port`. An IP address is none.
@@ -98,17 +106,9 @@ pub fn interface_of(place: str) -> Option<str> {
 pub fn load(path: str, parts: str) -> Config needs { std.sys.Fs } fails { gatepane.data.Invalid } {
     let v = gatepane.data.read_yaml(path)?
     let base = std.path.parent(path) ?? "."
-    gatepane.data.only(v, ["public_url", "agent_host", "listen", "ca", "data_dir", "login", "approval_seconds", "keep_seconds", "api_token_file", "service_keys", "ai_secrets", "upstreams"], "The configuration")?
+    gatepane.data.only(v, ["public_url", "agent_host", "listen", "ca", "data_dir", "devboxes", "approval_seconds", "keep_seconds", "service_keys", "ai_secrets", "upstreams"], "The configuration")?
     let listen = gatepane.data.map_at(v, "listen")
-    gatepane.data.only(listen, ["https", "web", "metrics"], "listen")?
-
-    let api_token: Option<[u8; 32]> = if gatepane.data.field_text(v, "api_token_file") is .Some(file) {
-        let token = read_secret(std.path.join(base, file))?
-        if token.len() < 16 { fail bad("$file has to contain at least 16 characters.") }
-        .Some(std.crypto.sha256(std.bytes.of_str(token)))
-    } else {
-        .None
-    }
+    gatepane.data.only(listen, ["web", "metrics"], "listen")?
 
     let service_keys: Vec<gatepane.keys.Key> = []
     let wanted = gatepane.data.map_at(v, "service_keys")
@@ -133,32 +133,23 @@ pub fn load(path: str, parts: str) -> Config needs { std.sys.Fs } fails { gatepa
     let ca = gatepane.data.map_at(v, "ca")
     gatepane.data.only(ca, ["certificate", "key"], "ca")?
 
-    let login = read_login(gatepane.data.map_at(v, "login"))?
-    let web_listen = gatepane.data.text_or(listen, "web", "127.0.0.1:8081")
-    let https_listen = gatepane.data.need_text(listen, "https", "listen")?
-    if login is .Header { .. } {
-        let own: Option<str> = interface_of(web_listen)
-        if own == interface_of(https_listen) || (own is .None && !web_listen.starts_with("127.")) {
-            fail bad("listen.web has to name another network interface than listen.https, like web:8081. Otherwise the AI could reach the website.")
-        }
-    }
-
+    let devboxes = read_devboxes(gatepane.data.map_at(v, "devboxes"))?
     let public_url = gatepane.data.need_text(v, "public_url", "The configuration")?
     if public_url.ends_with("/") { fail bad("public_url can't end with a slash.") }
+    // Browsers offer security keys only on these.
+    if !public_url.starts_with("https://") && !public_url.starts_with("http://localhost") { fail bad("public_url has to start with https://.") }
     Config {
         public_url,
         agent_host: gatepane.data.text_or(v, "agent_host", "gatepane.internal"),
-        https_listen,
-        web_listen,
+        devboxes,
+        web_listen: gatepane.data.text_or(listen, "web", "127.0.0.1:8081"),
         metrics_listen: gatepane.data.field_text(listen, "metrics"),
         ca_certificate: std.path.join(base, gatepane.data.need_text(ca, "certificate", "ca")?),
         ca_key: std.path.join(base, gatepane.data.need_text(ca, "key", "ca")?),
         data_dir: std.path.join(base, gatepane.data.text_or(v, "data_dir", "data")),
         web_dir: std.path.join(parts, "web"),
-        login,
         approval_seconds: seconds_at(v, "approval_seconds", 28_800)?,
         keep_seconds: seconds_at(v, "keep_seconds", 3_600)?,
-        api_token,
         service_keys,
         ai_secrets,
         packages: gatepane.packages.load(std.path.join(parts, "packages"))?,
@@ -169,4 +160,21 @@ pub fn load(path: str, parts: str) -> Config needs { std.sys.Fs } fails { gatepa
 pub fn Config.key_named(c: Config, name: str) -> Option<gatepane.keys.Key> {
     for k in c.service_keys { if k.name == name { return .Some(k.clone()) } }
     .None
+}
+
+pub fn Config.devbox_named(c: Config, name: str) -> Option<Devbox> {
+    for d in c.devboxes { if d.name == name { return .Some(d.clone()) } }
+    .None
+}
+
+/// The host of the website, with its port if there is one.
+pub fn Config.host(c: Config) -> str {
+    let at = c.public_url.find("://") ?? 0
+    c.public_url[std.num.min(at + 3, c.public_url.len())..c.public_url.len()].clone()
+}
+
+/// The name that security keys know Gatepane by. Changing it makes all of them useless here.
+pub fn Config.rp_id(c: Config) -> str {
+    let host = c.host()
+    host[0..host.find(":") ?? host.len()].clone()
 }

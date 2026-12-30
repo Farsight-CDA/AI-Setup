@@ -29,6 +29,8 @@ pub struct App {
     pub roots: tls.TrustStore,
     pub upstreams: Vec<Upstream>,
     pub files: Vec<WebFile>,
+    /// For the challenges that security keys sign. A new one for each start.
+    pub secret: [u8; 32],
     pub started: std.time.Timestamp,
 }
 
@@ -119,8 +121,7 @@ pub fn log_change(who: str, change: str) needs { std.sys.Stdio, std.sys.Clock } 
     std.sys.Stdio.eprintln(std.json.encode(ChangeLine { at: time_text(std.sys.Clock.wall()), who: who.clone(), change: change.clone() }))
 }
 
-/// Writes one line per request: never keys, queries or bodies. `who` is the address of the AI's machine, or somebody
-/// on the website.
+/// Writes one line per request: never keys, queries or bodies. `who` is the devbox, or somebody on the website.
 pub fn log(who: str, target: str, method: str, path: str, decision: str, status: u64) needs { std.sys.Stdio, std.sys.Clock } {
     let end = path.find("?") ?? path.len()
     std.sys.Stdio.eprintln(std.json.encode(LogLine {

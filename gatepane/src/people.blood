@@ -1,0 +1,255 @@
+/// Who can log in: the person of each devbox, and the management. Everybody has their own security keys.
+///
+/// The devboxes come from the configuration. Their keys, logins and invite links are saved in `people.json`. Of logins and
+/// links, there's only a hash, so nobody can use what's in the file.
+namespace gatepane.people
+
+/// The account that changes the settings. No devbox can have this name.
+pub const MANAGEMENT: str = "management"
+/// How long a login lasts, in seconds. Voxpane on a phone rarely has the security key at hand.
+pub const PERSON_SECONDS: u64 = 2_592_000
+pub const MANAGEMENT_SECONDS: u64 = 43_200
+pub const LINK_SECONDS: u64 = 86_400
+priv const MAX_KEYS: u64 = 10
+/// More logins than that end the oldest one.
+priv const MAX_LOGINS: u64 = 30
+priv const SECOND: i64 = 1_000_000_000
+
+pub struct Key {
+    /// As base64url, like in WebAuthn.
+    pub id: str,
+    /// What the person calls it.
+    pub name: str,
+    pub point: Vec<u8>,
+    pub added: std.time.Timestamp,
+}
+
+pub struct Login {
+    /// The hash of its token.
+    hash: str,
+    /// The ID of the key, because removing a key also ends its logins.
+    key: str,
+    until: std.time.Timestamp,
+}
+
+/// The hash of a link that registers the first key.
+pub struct Link {
+    hash: str,
+    pub until: std.time.Timestamp,
+}
+
+pub struct Account {
+    /// The name of the devbox, or `MANAGEMENT`.
+    pub id: str,
+    pub keys: Vec<Key>,
+    logins: Vec<Login>,
+    pub link: Option<Link>,
+}
+
+pub struct People {
+    accounts: Vec<Account>,
+}
+
+/// Somebody who is logged in.
+pub struct Caller {
+    pub account: str,
+    /// The name of the key that they logged in with, for the log.
+    pub key: str,
+    pub until: std.time.Timestamp,
+}
+
+priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
+
+/// A secret for a login or a link.
+pub fn new_token() -> str needs { std.sys.Random } fails { gatepane.data.Invalid } {
+    let raw = std.sys.Random.bytes(32) catch { _ => fail bad("There's no randomness.") }
+    gatepane.passkey.encode(raw.view_of())
+}
+
+pub fn hash_of(token: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(token))) }
+
+priv fn later(now: std.time.Timestamp, seconds: u64) -> std.time.Timestamp { std.time.Timestamp { ns: now.ns + seconds.to_i64() * SECOND } }
+
+pub fn seconds_for(account: str) -> u64 { if account == MANAGEMENT { MANAGEMENT_SECONDS } else { PERSON_SECONDS } }
+
+priv fn People.find(p: People, id: str) -> Option<u64> {
+    for i in 0..p.accounts.len() { if p.accounts[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn People.account(p: People, id: str) -> Option<Account> { if p.find(id) is .Some(i) { .Some(p.accounts[i].clone()) } else { .None } }
+
+/// The key with this ID, and whose it is.
+pub fn People.key(p: People, id: str) -> Option<(str, Key)> {
+    for a in p.accounts { for k in a.keys { if k.id == id { return .Some((a.id.clone(), k.clone())) } } }
+    .None
+}
+
+/// Who logged in with this token.
+pub fn People.caller(p: People, hash: str, now: std.time.Timestamp) -> Option<Caller> {
+    for a in p.accounts {
+        for l in a.logins {
+            if l.hash != hash || now.ns >= l.until.ns { continue }
+            for k in a.keys { if k.id == l.key { return .Some(Caller { account: a.id.clone(), key: k.name.clone(), until: l.until }) } }
+        }
+    }
+    .None
+}
+
+/// Whose link this is.
+pub fn People.invited(p: People, hash: str, now: std.time.Timestamp) -> Option<str> {
+    for a in p.accounts { if a.link is .Some(link) { if link.hash == hash && now.ns < link.until.ns { return .Some(a.id.clone()) } } }
+    .None
+}
+
+/// These change a copy, which `gatepane.store` only keeps if it could be saved.
+pub fn People.log_in(mut p: People, account: str, key: str, hash: str, now: std.time.Timestamp) {
+    let .Some(i) = p.find(account) else { return }
+    p.accounts[i].logins.retain { l => now.ns < l.until.ns }
+    while p.accounts[i].logins.len() >= MAX_LOGINS { let _ = try p.accounts[i].logins.remove(0) }
+    p.accounts[i].logins.push(Login { hash: hash.clone(), key: key.clone(), until: later(now, seconds_for(account)) })
+}
+
+/// Ends one login, or with `None` all of the account.
+pub fn People.log_out(mut p: People, account: str, hash: Option<str>) {
+    let .Some(i) = p.find(account) else { return }
+    if hash is .Some(one) { p.accounts[i].logins.retain { l => l.hash != one } } else { p.accounts[i].logins = [] }
+}
+
+pub fn People.add_key(mut p: People, account: str, fresh: gatepane.passkey.Fresh, name: str, now: std.time.Timestamp) fails { gatepane.data.Invalid } {
+    let .Some(i) = p.find(account) else { fail bad("This devbox doesn't exist anymore.") }
+    if p.key(fresh.id) is .Some(_) { fail bad("This security key is registered already.") }
+    if p.accounts[i].keys.len() >= MAX_KEYS { fail bad("There can be at most $MAX_KEYS security keys.") }
+    p.accounts[i].keys.push(Key { id: fresh.id.clone(), name: name.clone(), point: fresh.point.clone(), added: now })
+}
+
+pub fn People.remove_key(mut p: People, account: str, id: str) fails { gatepane.data.Invalid } {
+    let .Some(i) = p.find(account) else { fail bad("This devbox doesn't exist anymore.") }
+    let left = p.accounts[i].keys.clone()
+    left.retain { k => k.id != id }
+    if left.len() == p.accounts[i].keys.len() { fail bad("This security key was removed already.") }
+    if left.is_empty() { fail bad("You couldn't log in anymore. Add another security key first.") }
+    p.accounts[i].keys = left
+    p.accounts[i].logins.retain { l => l.key != id }
+}
+
+/// Lets somebody register a key with a new link. For a devbox, this removes the keys and logins from before: whoever still
+/// has a key adds others without a link. The management can have several people, so there it removes nothing.
+pub fn People.invite(mut p: People, account: str, hash: str, now: std.time.Timestamp) fails { gatepane.data.Invalid } {
+    let .Some(i) = p.find(account) else { fail bad("This devbox doesn't exist anymore.") }
+    if account != MANAGEMENT {
+        p.accounts[i].keys = []
+        p.accounts[i].logins = []
+    }
+    p.accounts[i].link = .Some(Link { hash: hash.clone(), until: later(now, LINK_SECONDS) })
+}
+
+pub fn People.end_link(mut p: People, account: str) { if p.find(account) is .Some(i) { p.accounts[i].link = .None } }
+
+priv fn file_of(config: gatepane.config.Config) -> str { std.path.join(config.data_dir, "people.json") }
+
+/// A link for the management that the command `gatepane link` wrote while Gatepane runs.
+priv fn link_file(config: gatepane.config.Config) -> str { std.path.join(config.data_dir, "management_link.json") }
+
+priv fn write(path: str, v: std.json.Value) needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str("${v.encode()}\n")) catch { _ => fail bad("$path can't be written.") }
+}
+
+priv fn link_json(link: Link) -> std.json.Value {
+    let out = std.json.object()
+    out.push("hash", gatepane.data.text(link.hash))
+    out.push("until", gatepane.data.text(gatepane.app.time_text(link.until)))
+    out.finish()
+}
+
+pub fn save(config: gatepane.config.Config, p: People) needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let accounts = std.json.object()
+    for a in p.accounts {
+        let keys: Vec<std.json.Value> = []
+        for k in a.keys {
+            let item = std.json.object()
+            item.push("id", gatepane.data.text(k.id))
+            item.push("name", gatepane.data.text(k.name))
+            item.push("point", gatepane.data.text(gatepane.passkey.encode(k.point.view_of())))
+            item.push("added", gatepane.data.text(gatepane.app.time_text(k.added)))
+            keys.push(item.finish())
+        }
+        let logins: Vec<std.json.Value> = []
+        for l in a.logins {
+            let item = std.json.object()
+            item.push("hash", gatepane.data.text(l.hash))
+            item.push("key", gatepane.data.text(l.key))
+            item.push("until", gatepane.data.text(gatepane.app.time_text(l.until)))
+            logins.push(item.finish())
+        }
+        let out = std.json.object()
+        out.push("keys", gatepane.data.list(move keys))
+        out.push("logins", gatepane.data.list(move logins))
+        if a.link is .Some(link) { out.push("link", link_json(link)) }
+        accounts.push(a.id.clone(), out.finish())
+    }
+    write(file_of(config), accounts.finish())?
+}
+
+priv fn time_at(v: std.json.Value, name: str, place: str) -> std.time.Timestamp fails { gatepane.data.Invalid } {
+    std.time.parse_rfc3339(gatepane.data.need_text(v, name, place)?) catch { _ => fail bad("$place has an invalid time.") }
+}
+
+priv fn read_link(v: std.json.Value, place: str) -> Link fails { gatepane.data.Invalid } {
+    Link { hash: gatepane.data.need_text(v, "hash", place)?, until: time_at(v, "until", place)? }
+}
+
+priv fn items_at(v: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(name) is .Some(.List { items }) { for item in items.view_of() { out.push(item.clone()) } }
+    out
+}
+
+/// Reads who has which keys. A devbox that's gone from the configuration loses them with the next change.
+pub fn load(config: gatepane.config.Config) -> People needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let path = file_of(config)
+    let saved = if std.sys.Fs.exists(path) catch { _ => fail bad("$path can't be read.") } { gatepane.data.read_json(path)? } else { std.json.object().finish() }
+    let names: Vec<str> = [MANAGEMENT.clone()]
+    for d in config.devboxes { names.push(d.name.clone()) }
+    let accounts: Vec<Account> = []
+    for name in names {
+        let v = gatepane.data.map_at(saved, name)
+        let keys: Vec<Key> = []
+        for item in items_at(v, "keys") {
+            let point = gatepane.passkey.decode(gatepane.data.need_text(item, "point", path)?)?
+            if !tls.ec_point_valid(.P256, point.view_of()) { fail bad("$path has an invalid key.") }
+            keys.push(Key { id: gatepane.data.need_text(item, "id", path)?, name: gatepane.data.need_text(item, "name", path)?, point, added: time_at(item, "added", path)? })
+        }
+        let logins: Vec<Login> = []
+        for item in items_at(v, "logins") {
+            logins.push(Login { hash: gatepane.data.need_text(item, "hash", path)?, key: gatepane.data.need_text(item, "key", path)?, until: time_at(item, "until", path)? })
+        }
+        let link: Option<Link> = if v.get_view("link") is .Some(found) { .Some(read_link(found.to_owned(), path)?) } else { .None }
+        accounts.push(Account { id: name.clone(), keys, logins, link })
+    }
+    People { accounts }
+}
+
+/// Creates a link for the management from outside, for the start and in case nobody can log in anymore. It goes to a file of
+/// its own, because the running Gatepane owns the other one.
+pub fn write_link(config: gatepane.config.Config) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { gatepane.data.Invalid } {
+    let token = new_token()?
+    write(link_file(config), link_json(Link { hash: hash_of(token), until: later(std.sys.Clock.wall(), LINK_SECONDS) }))?
+    token
+}
+
+/// Whether this is the link from the command.
+pub fn is_written_link(config: gatepane.config.Config, hash: str, now: std.time.Timestamp) -> bool needs { std.sys.Fs } {
+    let path = link_file(config)
+    match (try read_written(path)) {
+        .Ok(link) => link.hash == hash && now.ns < link.until.ns,
+        .Err(_) => false,
+    }
+}
+
+priv fn read_written(path: str) -> Link needs { std.sys.Fs } fails { gatepane.data.Invalid } { read_link(gatepane.data.read_json(path)?, path)? }
+
+pub fn remove_written_link(config: gatepane.config.Config) needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    let path = link_file(config)
+    if std.sys.Fs.exists(path) catch { _ => fail bad("$path can't be read.") } { std.sys.Fs.remove(path) catch { _ => fail bad("$path can't be removed.") } }
+}

@@ -1,4 +1,4 @@
-/// The part of the website's API that only admins use: services and their settings.
+/// The part of the website's API that only the management uses: services, secrets and people.
 namespace gatepane.admin
 
 @derive(std.Json)
@@ -41,9 +41,7 @@ priv struct SecretInfo {
     entry: str,
     name: str,
     fields: Vec<str>,
-    /// Whether the AI may read it now, and until when. Without a time, it's for good.
-    allowed: bool,
-    until: Option<str>,
+    then: str,
     problem: str,
 }
 
@@ -54,15 +52,35 @@ priv struct SecretInfos {
 }
 
 @derive(std.Json)
+priv struct Person {
+    id: str,
+    title: str,
+    keys: u64,
+    /// Until when their link works.
+    link_until: Option<str>,
+}
+
+@derive(std.Json)
+priv struct PersonList {
+    people: Vec<Person>,
+}
+
+@derive(std.Json)
+priv struct NewLink {
+    url: str,
+    until: str,
+}
+
+@derive(std.Json)
 priv struct Setup {
     packages: Vec<PackageInfo>,
     /// Only their names.
     keys: Vec<str>,
 }
 
-priv fn not_found() -> gatepane.app.Own { gatepane.app.own_error(404, "not_found", "There is no service with this name.") }
+priv fn not_found() -> gatepane.app.Own { gatepane.app.own_error(404, "not_found", "There's nothing with this name.") }
 
-priv fn invalid(fault: gatepane.data.Invalid) -> gatepane.app.Own { gatepane.app.own_error(400, "invalid_service", fault.message) }
+priv fn invalid(fault: gatepane.data.Invalid) -> gatepane.app.Own { gatepane.app.own_error(400, "refused", fault.message) }
 
 priv fn actions_of(package: gatepane.packages.Package, chosen: Vec<gatepane.rules.Then>) -> Vec<Action> {
     let out: Vec<Action> = []
@@ -101,28 +119,25 @@ priv fn setup(app: gatepane.app.App) -> gatepane.app.Own {
     gatepane.app.own_json(200, std.json.encode(out))
 }
 
-/// All secrets that the AI can ask for. If a source can't be read, the ones that the AI may read are still there.
+/// All secrets with what's chosen for them. The ones with a choice are there even if their source can't be read.
 priv fn list_secrets(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>) -> gatepane.app.Own needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } {
     let out = SecretInfos { secrets: [], problems: [] }
+    let levels = gatepane.store.levels(shelf)
     for source in app.config.ai_secrets {
         match (try gatepane.secrets.read(app, shelf, source)) {
             .Ok((all, problem)) => {
                 if !problem.is_empty() { out.problems.push(problem.clone()) }
-                for f in all { out.secrets.push(SecretInfo { source: f.source.clone(), entry: f.secret.id.clone(), name: f.secret.name.clone(), fields: f.secret.field_names(), allowed: false, until: .None, problem: "" }) }
+                for f in all {
+                    out.secrets.push(SecretInfo { source: f.source.clone(), entry: f.secret.id.clone(), name: f.secret.name.clone(), fields: f.secret.field_names(), then: gatepane.secrets.level_of(levels, f.source, f.secret.id).name(), problem: "" })
+                }
             },
             .Err(fault) => out.problems.push(fault.message.clone()),
         }
     }
-    for g in gatepane.store.granted(shelf, app.config.keep_seconds) {
-        let until: Option<str> = if g.until is .Some(at) { .Some(gatepane.app.time_text(at)) } else { .None }
+    for l in levels {
         let known = false
-        for i in 0..out.secrets.len() {
-            if out.secrets[i].source != g.source || out.secrets[i].entry != g.entry { continue }
-            known = true
-            out.secrets[i].allowed = true
-            out.secrets[i].until = until.clone()
-        }
-        if !known { out.secrets.push(SecretInfo { source: g.source.clone(), entry: g.entry.clone(), name: g.name.clone(), fields: [], allowed: true, until, problem: "It isn't in its source now." }) }
+        for s in out.secrets { if s.source == l.source && s.entry == l.entry { known = true } }
+        if !known { out.secrets.push(SecretInfo { source: l.source.clone(), entry: l.entry.clone(), name: l.name.clone(), fields: [], then: l.then.name(), problem: "It isn't in its source now." }) }
     }
     out.secrets.sort_by { (a: SecretInfo, b: SecretInfo) -> std.Ordering => a.name.cmp(b.name) }
     for i in 1..out.secrets.len() {
@@ -133,14 +148,47 @@ priv fn list_secrets(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store
     gatepane.app.own_json(200, std.json.encode(out))
 }
 
-priv fn revoke_secret(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, source: str, entry: str) -> gatepane.app.Own
+priv fn put_secrets(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, data: std.bytes.Bytes) -> gatepane.app.Own
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { gatepane.data.Invalid }
 {
-    let name = entry.clone()
-    for g in gatepane.store.granted(shelf, app.config.keep_seconds) { if g.source == source && g.entry == entry { name = g.name.clone() } }
-    if !gatepane.store.revoke(shelf, app.config, source, entry)? { return gatepane.app.own_error(404, "not_found", "The AI can't read this secret anyway.") }
-    gatepane.app.log_change(who, "secret $name: revoked")
+    let v = gatepane.data.parse_json(data.view_of())?
+    gatepane.data.only(v, ["secrets"], "The body")?
+    let chosen: Vec<gatepane.secrets.Level> = []
+    if v.get_view("secrets") is .Some(.List { items }) { for item in items.view_of() { chosen.push(gatepane.secrets.read_level(item, "The secret")?) } }
+    let before = gatepane.store.levels(shelf)
+    gatepane.store.put_levels(shelf, app.config, chosen)?
+    for l in chosen { gatepane.app.log_change(who, "secret ${l.name}: ${gatepane.secrets.level_of(before, l.source, l.entry).name()} -> ${l.then.name()}") }
     gatepane.app.Own { status: 204 }
+}
+
+priv fn list_people(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>) -> gatepane.app.Own needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let people = gatepane.store.people(shelf)
+    let out = PersonList { people: [] }
+    let ids: Vec<str> = []
+    for d in app.config.devboxes { ids.push(d.name.clone()) }
+    ids.push(gatepane.people.MANAGEMENT.clone())
+    for id in ids {
+        let .Some(account) = people.account(id) else { continue }
+        let link_until: Option<str> = .None
+        if account.link is .Some(link) { if now.ns < link.until.ns { link_until = .Some(gatepane.app.time_text(link.until)) } }
+        out.people.push(Person { id: id.clone(), title: gatepane.login.title_of(app, id), keys: account.keys.len(), link_until })
+    }
+    gatepane.app.own_json(200, std.json.encode(out))
+}
+
+/// Gives a new link for registering a key. For a devbox, the keys and logins from before end.
+priv fn invite(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, id: str) -> gatepane.app.Own
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { gatepane.data.Invalid }
+{
+    let token = gatepane.people.new_token()?
+    let hash = gatepane.people.hash_of(token)
+    let now = std.sys.Clock.wall()
+    gatepane.store.change_people(shelf, app.config) { mut p => p.invite(id, hash, now)? }?
+    gatepane.app.log_change(who, "$id: new link")
+    let until = if gatepane.store.people(shelf).account(id) is .Some(account) { if account.link is .Some(link) { gatepane.app.time_text(link.until) } else { "" } } else { "" }
+    // Behind the #, no server and no log gets to see it.
+    gatepane.app.own_json(201, std.json.encode(NewLink { url: "${app.config.public_url}/setup#$token", until }))
 }
 
 /// What changed, in words, for the log.
@@ -171,37 +219,41 @@ priv fn put(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, 
     gatepane.app.own_json(if old is .Some(_) { 200 } else { 201 }, std.json.encode(detail(app, stored)))
 }
 
-/// Everything below `/api/services`, `/api/secrets` and `/api/setup`. `foreign` is the refusal if
-/// another website could have caused a change.
-pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, website: bool, foreign: Option<gatepane.app.Own>, method: str, parts: Vec<str>, data: std.bytes.Bytes) -> gatepane.app.Own
+/// Everything below `/api/manage`, with `rest` as the parts after it. A security key has to sign each change.
+pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, req: gatepane.wire.Request, rest: Vec<str>, data: std.bytes.Bytes) -> gatepane.app.Own
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Dns }
 {
-    if !website { return gatepane.app.own_error(403, "website_login_required", "Only somebody who is logged in to the website can do this.") }
-    let reading = method == "GET" || method == "HEAD"
-    if !reading && foreign is .Some(own) { return own.clone() }
-    let wrong = gatepane.app.own_error(405, "method_not_allowed", "This method isn't supported here.")
-    if parts[2] == "setup" { return if reading { setup(app) } else { wrong } }
-    if parts[2] == "secrets" && parts.len() == 3 { return if reading { list_secrets(app, shelf) } else { wrong } }
-    if parts[2] == "secrets" && parts.len() == 5 {
-        if method != "DELETE" { return wrong }
-        let .Some(entry) = gatepane.body.decode_part(parts[4]) else { return not_found() }
-        return try { revoke_secret(app, shelf, who, parts[3], entry)? } catch { fault => gatepane.app.own_error(500, "not_saved", fault.message) }
+    let who = gatepane.login.who(s.caller)
+    let reading = req.method == "GET" || req.method == "HEAD"
+    let count = rest.len()
+    let what = if count > 0 { rest[0].clone() } else { "" }
+    if reading {
+        if count == 1 {
+            match what {
+                "setup" => return setup(app),
+                "secrets" => return list_secrets(app, shelf),
+                "people" => return list_people(app, shelf),
+                "services" => return list(app, shelf),
+                _ => (),
+            }
+        }
+        if count == 2 && what == "services" { if gatepane.store.service_named(shelf, rest[1]) is .Some(found) { return gatepane.app.own_json(200, std.json.encode(detail(app, found))) } }
+        return not_found()
     }
-    if parts[2] != "services" || parts.len() > 4 { return not_found() }
-    if parts.len() == 3 {
-        if reading { return list(app, shelf) }
-        if method != "POST" { return wrong }
-        return try { put(app, shelf, who, .None, data)? } catch { fault => invalid(fault) }
-    }
-    let .Some(old) = gatepane.store.service_named(shelf, parts[3]) else { return not_found() }
-    match method {
-        "GET" | "HEAD" => gatepane.app.own_json(200, std.json.encode(detail(app, old))),
-        "PUT" => try { put(app, shelf, who, .Some(old), data)? } catch { fault => invalid(fault) },
-        "DELETE" => try {
-            if !gatepane.store.remove_service(shelf, app.config, old.id)? { return not_found() }
-            gatepane.app.log_change(who, "${old.id}: removed")
-            gatepane.app.Own { status: 204 }
-        } catch { fault => invalid(fault) },
-        _ => wrong,
-    }
+    if gatepane.login.confirm(app, shelf, s, req, data, true) is .Some(own) { return own.clone() }
+    try {
+        if count == 1 && what == "secrets" && req.method == "PUT" { return put_secrets(app, shelf, who, data)? }
+        if count == 3 && what == "people" && rest[2] == "link" && req.method == "POST" { return invite(app, shelf, who, rest[1])? }
+        if count == 1 && what == "services" && req.method == "POST" { return put(app, shelf, who, .None, data)? }
+        if count == 2 && what == "services" {
+            let .Some(old) = gatepane.store.service_named(shelf, rest[1]) else { return not_found() }
+            if req.method == "PUT" { return put(app, shelf, who, .Some(old), data)? }
+            if req.method == "DELETE" {
+                if !gatepane.store.remove_service(shelf, app.config, old.id)? { return not_found() }
+                gatepane.app.log_change(who, "${old.id}: removed")
+                return gatepane.app.Own { status: 204 }
+            }
+        }
+        not_found()
+    } catch { fault => invalid(fault) }
 }

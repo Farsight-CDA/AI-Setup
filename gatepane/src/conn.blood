@@ -26,6 +26,19 @@ pub struct Conn {
     priv poller: std.sys.Poller,
     /// Received and not yet used.
     pub rx: std.bytes.Bytes,
+    /// Where the other side sends from, or 0.
+    pub port: u64,
+}
+
+/// The port that a program sends from.
+pub fn port_of(fd: std.os.Fd) -> u64 needs { std.os.Libc } {
+    let sin = std.os.SockAddrIn { len: 0u8, family: 0u8, port: 0u16, addr: 0u32, zero: [0u8; 120] }
+    let len = std.os.SockLen { len: 128 }
+    std.os.Libc.getpeername(fd.borrow().raw_fd(), mut sin, mut len) catch { _ => return 0 }
+    match (try std.os.sockaddr_decode(sin, len.len)) {
+        .Ok(.V4 { port, .. }) => port.to_u64(),
+        _ => 0,
+    }
 }
 
 priv fn open_poller(fd: std.os.Fd) -> std.sys.Poller needs { std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
@@ -37,7 +50,7 @@ priv fn open_poller(fd: std.os.Fd) -> std.sys.Poller needs { std.sys.Poll, std.s
 
 pub fn Conn.plain(move fd: std.os.Fd) -> Conn needs { std.sys.Net, std.sys.Poll } fails { Fault } {
     match (try open_poller(fd)) {
-        .Ok(poller) => Conn { sock: .Plain { fd }, poller, rx: std.bytes.Bytes.new() },
+        .Ok(poller) => Conn { sock: .Plain { fd }, poller, rx: std.bytes.Bytes.new(), port: 0 },
         .Err(_) => {
             std.sys.Net.close_quiet(move fd)
             fail .Broken
@@ -182,7 +195,7 @@ priv fn finish(move hs: tls.io.Handshake, move poller: std.sys.Poller, deadline:
             },
         }
         match move step {
-            .Open { stream } => break Conn { sock: .Secure { stream }, poller, rx: std.bytes.Bytes.new() },
+            .Open { stream } => break Conn { sock: .Secure { stream }, poller, rx: std.bytes.Bytes.new(), port: 0 },
             .Waiting { hs: waiting } => {
                 match (try wait(mut poller, waiting.borrow_fd(), waiting.wants_write(), deadline)) {
                     .Ok(_) => (),
@@ -202,6 +215,7 @@ priv fn finish(move hs: tls.io.Handshake, move poller: std.sys.Poller, deadline:
 pub fn Conn.accept_tls(move c: Conn, server: tls.TlsServer, timeout: u64) -> Conn
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Fault }
 {
+    let port = c.port
     let Conn { sock, poller, .. } = move c
     let fd = match move sock {
         .Plain { fd } => fd,
@@ -209,7 +223,9 @@ pub fn Conn.accept_tls(move c: Conn, server: tls.TlsServer, timeout: u64) -> Con
     }
     let entropy = seed() ?? [0; 32]
     let hs = tls.io.Handshake.server(server, move fd, entropy, now_ms(), timeout / 1_000_000)
-    finish(move hs, move poller, std.sys.Clock.now() + timeout)?
+    let out = finish(move hs, move poller, std.sys.Clock.now() + timeout)?
+    out.port = port
+    out
 }
 
 /// Starts TLS as the client on a plain connection.

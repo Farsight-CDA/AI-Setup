@@ -1,0 +1,55 @@
+import { el, fail, icon, main, touch, visible } from "/common.js";
+import { create, login } from "/key.js";
+
+async function post(path, body) {
+  const answer = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await answer.json();
+  if (!answer.ok) throw new Error(data.message);
+  return data;
+}
+
+// Runs something with a security key, and shows below the button why it didn't work.
+function keyButton(text, run) {
+  const problem = el("p", { class: "bad", role: "alert" });
+  const button = el("button", { class: "button key", onclick: async () => {
+    button.disabled = true;
+    problem.textContent = "";
+    try { await run(); } catch (error) { problem.textContent = error.message; button.disabled = false; }
+  } }, icon("key"), text);
+  return [button, problem];
+}
+
+function drawLogin() {
+  document.title = "Log in – Gatepane";
+  // Only pages of this website, and only if the account can see them.
+  const next = new URLSearchParams(location.search).get("next") ?? "/";
+  main.replaceChildren(el("h1", {}, "Gatepane"), el("p", { class: "quiet" }, "Approve what the AI may do."),
+    ...keyButton("Log in with YubiKey", async () => {
+      const start = await post("/api/login/start", {});
+      const { management } = await post("/api/login", await touch("Your browser asks for its PIN first.", () => login(start)));
+      const known = /^\/(account|requests\/[a-z0-9]+|manage(\/[a-z0-9-]+)*)?$/.test(next) && next.startsWith("/manage") === management;
+      location.href = known ? next : management ? "/manage" : "/";
+    }),
+    el("p", { class: "quiet small" }, "Lost it? Whoever manages Gatepane can send you a new link."));
+}
+
+async function drawSetup() {
+  document.title = "Set up – Gatepane";
+  const link = location.hash.slice(1);
+  if (!link) throw new Error("This link isn't complete. Copy all of it.");
+  const { title, management } = await post("/api/link/start", { link });
+  const name = el("input", { type: "text", maxlength: "40", value: management ? "" : "YubiKey" });
+  main.replaceChildren(el("h1", {}, management ? "Manage Gatepane" : "Welcome, ", management ? "" : visible(title)),
+    el("p", { class: "quiet" }, management ? "Your YubiKey lets you change what the AI may do in every devbox." : "Your YubiKey lets you log in and approve what the AI in your devbox may do.", " If it has no PIN yet, you choose one now."),
+    el("label", { class: "quiet small" }, management ? "Your name, for this key" : "Name of this key", name),
+    ...keyButton("Set up YubiKey", async () => {
+      // Each try needs a challenge of its own.
+      const start = await post("/api/link/start", { link });
+      const made = await touch("Your browser asks for its PIN first.", () => create(start));
+      await post("/api/link", { link, name: name.value, ...made });
+      location.replace(management ? "/manage" : "/");
+    }),
+    el("p", { class: "quiet small" }, "Never share this link, not even with the AI."));
+}
+
+if (location.pathname === "/setup") drawSetup().catch(fail); else drawLogin();

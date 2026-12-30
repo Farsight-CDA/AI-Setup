@@ -1,7 +1,6 @@
 # Trying Gatepane out on one computer. Start it with dev/run.sh.
 public_url: http://localhost:8081
 listen:
-  https: 127.0.0.1:8443
   web: 127.0.0.1:8081
   metrics: 127.0.0.1:8888
 # Created by dev/run.sh.
@@ -10,26 +9,24 @@ ca:
   key: ../run/ca.key
 data_dir: ../run
 
-# Everybody gets in. Behind Authelia it's this instead:
-# login:
-#   header: Remote-User
-#   groups_header: Remote-Groups
-#   admin_group: gatepane-admins  # whoever is in it may approve and change everything
-#   approver_group: gatepane      # may only approve. Optional
-#   logout_url: https://...
-# Then `listen` needs network interfaces, like `https: agents:443` and `web: web:8081`, so that the AI only reaches the
-# services.
-login:
-  demo: true
+# One person with their AI each. The names are part of the invite links and the log. On a server, each devbox needs a network
+# of its own, and `listen` its interface, like `alice: { title: Alice, listen: alice:443 }`, so that no AI can pretend to be
+# another one. Then `web` needs an interface, too, like `web:8081`.
+devboxes:
+  alice:
+    title: Alice
+    listen: 127.0.0.1:8443
+    # Where apps reach the OpenCode in it, for connecting them.
+    url: https://code-alice.example.com
+  bob:
+    title: Bob
+    listen: 127.0.0.1:8444
 
-# For programs that list and deny requests, but can't approve them.
-api_token_file: ../run/api_token
-
-# The keys of services, which the AI never gets. Admins choose one of these names for each service.
+# The keys of services, which the AI never gets. The management chooses one of these names for each service.
 service_keys:
   Lexware API: ../run/keys/Lexware API
 
-# What the AI gets itself, after a person approved it. Bitwarden and Vaultwarden work as well:
+# What the AI gets itself, if the management allows it or a person approved it. Bitwarden and Vaultwarden work as well:
 # vaultwarden:
 #   kind: bitwarden
 #   server: https://vault.example.com

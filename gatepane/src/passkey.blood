@@ -1,0 +1,133 @@
+/// WebAuthn, as far as Gatepane needs it: security keys with P-256, without an attestation.
+///
+/// Every signature is for one purpose, such as the login or one exact change. The purpose is part of the challenge, so a
+/// signature for one thing never counts for another.
+namespace gatepane.passkey
+
+/// The algorithm that the browser has to use for new keys, ECDSA with P-256 and SHA-256.
+pub const ALGORITHM: i64 = -7
+/// How long somebody has for touching their key.
+priv const SECONDS: u64 = 300
+priv const NONCE: u64 = 16
+/// The nonce and the end, before the code that proves that a challenge is ours.
+priv const OPEN: u64 = 24
+priv const PRESENT: u8 = 0x01
+priv const VERIFIED: u8 = 0x04
+priv const WITH_KEY: u8 = 0x40
+
+/// What a security key signed.
+pub struct Assertion {
+    /// The key's ID as base64url.
+    pub id: str,
+    client: Vec<u8>,
+    auth: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+/// A key that somebody just registered.
+pub struct Fresh {
+    pub id: str,
+    /// The public key as an uncompressed point.
+    pub point: Vec<u8>,
+}
+
+priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
+
+pub fn encode(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+
+pub fn decode(text: str) -> Vec<u8> fails { gatepane.data.Invalid } {
+    std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .UrlNoPad) catch { _ => fail bad("Something isn't valid base64url.") }
+}
+
+priv fn need_bytes(v: std.json.Value, name: str) -> Vec<u8> fails { gatepane.data.Invalid } {
+    decode(gatepane.data.need_text(v, name, "The answer of the security key")?)?
+}
+
+priv fn code(app: gatepane.app.App, open: [u8], purpose: str) -> [u8; 32] {
+    let signed = std.bytes.Bytes.new()
+    signed.push_bytes(open)
+    signed.push_str(purpose)
+    std.crypto.hmac_sha256(app.secret, signed.view_of())
+}
+
+/// A challenge for one purpose. Nothing is stored for it, so that strangers can't fill the memory by asking for many.
+pub fn challenge(app: gatepane.app.App, purpose: str) -> str needs { std.sys.Random, std.sys.Clock } fails { gatepane.data.Invalid } {
+    let raw = std.sys.Random.bytes(NONCE) catch { _ => fail bad("There's no randomness.") }
+    let ends = std.sys.Clock.now() / gatepane.app.SECOND + SECONDS
+    for i in 0..8 { raw.push(((ends >> (8 * (7 - i)).to_u32()) & 255).to_u8()) }
+    let proof = code(app, raw.view_of(), purpose)
+    for b in proof { raw.push(b) }
+    encode(raw.view_of())
+}
+
+/// Accepts a challenge for this purpose once.
+priv fn use_challenge(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, given: str, purpose: str) needs { std.sys.Clock } fails { gatepane.data.Invalid } {
+    let raw = decode(given)?
+    if raw.len() != OPEN + 32 { fail bad("This was signed for something else.") }
+    if !std.crypto.ct_eq(code(app, raw.view_of()[0..OPEN], purpose), raw.view_of()[OPEN..OPEN + 32]) { fail bad("This was signed for something else.") }
+    let ends: u64 = 0
+    for i in NONCE..OPEN { ends = ends * 256 + raw[i].to_u64() }
+    let now = std.sys.Clock.now() / gatepane.app.SECOND
+    if now >= ends { fail bad("That took too long. Try again.") }
+    if !gatepane.store.spend(shelf, given, now, ends) { fail bad("This was used already. Try again.") }
+}
+
+/// Checks what the browser or Voxpane says about the request, which the security key signs, too.
+priv fn check_client(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, client: Vec<u8>, kind: str, purpose: str) needs { std.sys.Clock } fails { gatepane.data.Invalid } {
+    let v = gatepane.data.parse_json(client.view_of())?
+    if gatepane.data.text_or(v, "type", "") != kind { fail bad("The security key did something else.") }
+    if gatepane.data.text_or(v, "origin", "") != app.config.public_url { fail bad("This was signed for another website.") }
+    if v.get_view("crossOrigin") is .Some(.Bool(true)) { fail bad("This was signed inside another website.") }
+    use_challenge(app, shelf, gatepane.data.text_or(v, "challenge", ""), purpose)?
+}
+
+/// Checks the start that all answers have in common: for whom it is, and whether somebody touched the key.
+priv fn check_auth(app: gatepane.app.App, auth: Vec<u8>, pin: bool) -> u8 fails { gatepane.data.Invalid } {
+    if auth.len() < 37 { fail bad("The security key's answer is too short.") }
+    if !std.crypto.ct_eq(std.crypto.sha256(std.bytes.of_str(app.config.rp_id())), auth.view_of()[0..32]) { fail bad("This was signed for another website.") }
+    let flags = auth[32]
+    if flags & PRESENT == 0 { fail bad("The security key wasn't touched.") }
+    if pin && flags & VERIFIED == 0 { fail bad("The security key has to ask for its PIN.") }
+    flags
+}
+
+pub fn read_assertion(v: std.json.Value) -> Assertion fails { gatepane.data.Invalid } {
+    Assertion {
+        id: gatepane.data.need_text(v, "id", "The answer of the security key")?,
+        client: need_bytes(v, "client_data")?,
+        auth: need_bytes(v, "auth_data")?,
+        signature: need_bytes(v, "signature")?,
+    }
+}
+
+/// Fails unless `point` signed this purpose, once and just now. `pin` asks for the PIN, too, and not only for a touch.
+pub fn check(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, point: Vec<u8>, a: Assertion, purpose: str, pin: bool) needs { std.sys.Clock } fails { gatepane.data.Invalid } {
+    let _ = check_auth(app, a.auth, pin)?
+    let signed = a.auth.clone()
+    for b in std.crypto.sha256(a.client.view_of()) { signed.push(b) }
+    tls.ecdsa_verify(.P256, point.view_of(), std.crypto.sha256(signed.view_of()), a.signature.view_of()) catch { _ => fail bad("The signature is wrong.") }
+    // Last, so that a wrong signature doesn't use up the challenge of somebody else.
+    check_client(app, shelf, a.client, "webauthn.get", purpose)?
+}
+
+/// Reads a new key. Without an attestation, only the invite link or the login before it says whose it is.
+pub fn register(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, v: std.json.Value, purpose: str) -> Fresh needs { std.sys.Clock } fails { gatepane.data.Invalid } {
+    let auth = need_bytes(v, "auth_data")?
+    let flags = check_auth(app, auth, true)?
+    // After the start: 16 bytes for the model, 2 for the length of the ID, the ID, and the public key.
+    if flags & WITH_KEY == 0 || auth.len() < 55 { fail bad("The security key didn't create a key.") }
+    let size = auth[53].to_u64() * 256 + auth[54].to_u64()
+    let at = 55 + size
+    if size == 0 || size > 1_023 || auth.len() < at + 77 { fail bad("The security key's answer is too short.") }
+    let key = auth.view_of()[at..at + 77]
+    // CTAP 2 allows only this encoding of an ES256 key: {1: 2, 3: -7, -1: 1, -2: x, -3: y}.
+    if !std.bytes.eq(key[0..10], b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20") || !std.bytes.eq(key[42..45], b"\x22\x58\x20") {
+        fail bad("The security key doesn't support ES256.")
+    }
+    let point: Vec<u8> = [4]
+    for b in key[10..42] { point.push(b) }
+    for b in key[45..77] { point.push(b) }
+    if !tls.ec_point_valid(.P256, point.view_of()) { fail bad("The security key's public key is invalid.") }
+    check_client(app, shelf, need_bytes(v, "client_data")?, "webauthn.create", purpose)?
+    Fresh { id: encode(auth.view_of()[55..at]), point }
+}

@@ -42,7 +42,7 @@ pub fn read_service(config: gatepane.config.Config, v: std.json.Value) -> Servic
     let actions = gatepane.data.map_at(v, "actions")
     let chosen: Vec<gatepane.rules.Then> = []
     for action in config.packages[package].actions {
-        let .Some(then) = gatepane.rules.then_of(gatepane.data.text_or(actions, action.name, "deny")) else { fail bad("${action.name} has to be allow, approval or deny.") }
+        let .Some(then) = gatepane.rules.then_of(gatepane.data.text_or(actions, action.name, "deny")) else { fail bad("${action.name} has to be allow, approval, yubikey or deny.") }
         chosen.push(then)
     }
     Service {

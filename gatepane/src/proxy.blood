@@ -205,11 +205,11 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
     let headers = gatepane.forward.clean_headers(req.headers, package, host)
     let .Some(key) = app.config.key_named(service.key) else {
         gatepane.metrics.log(shelf, who, service.id, req.method, req.target, "no_key:$action", 503)
-        say_last(mut c, gatepane.app.own_error(503, "key_missing", "Gatepane has no key for $title at the moment. Tell the user, an admin has to look at it."), req.method)
+        say_last(mut c, gatepane.app.own_error(503, "key_missing", "Gatepane has no key for $title at the moment. Tell the user, whoever manages Gatepane has to look at it."), req.method)
         return .Over
     }
 
-    // If an admin allows an action after a request was approved, running it again must not send it twice.
+    // If the management allows an action after a request was approved, running it again must not send it twice.
     let changes = req.method != "GET" && req.method != "HEAD"
     if approval || (changes && (data is .Some(_) || !has_body)) {
         let message = gatepane.store.Message {
@@ -220,7 +220,7 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
         }
         let known: Option<gatepane.store.Entry> = .None
         if approval {
-            let draft = gatepane.store.Draft { service: service.id.clone(), title: title.clone(), host: host.name.clone(), action: action.clone(), summary, who: who.clone(), message, secret: .None }
+            let draft = gatepane.store.Draft { service: service.id.clone(), title: title.clone(), host: host.name.clone(), action: action.clone(), summary, who: who.clone(), message, secret: .None, session: gatepane.helper.session_of(shelf, who, c.port) }
             let limits = gatepane.store.Limits { approval_seconds: app.config.approval_seconds, keep_seconds: app.config.keep_seconds }
             known = gatepane.store.ask(shelf, move draft, limits) catch { _ => .None }
             if known is .None {
@@ -228,7 +228,7 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
                 return reply_with(mut c, gatepane.agent.too_many(), req.method, close)
             }
         } else {
-            known = gatepane.store.sent_before(shelf, host.name, message, app.config.keep_seconds)
+            known = gatepane.store.sent_before(shelf, who, host.name, message, app.config.keep_seconds)
         }
         if known is .Some(entry) {
             let decision = if entry.state is .Waiting { "approval" } else { "repeated" }
@@ -324,7 +324,7 @@ priv fn open_tls(app: gatepane.app.App, move c: gatepane.conn.Conn) -> gatepane.
     }
 }
 
-/// Serves one connection until it's over. Whoever reaches this port may use the services.
+/// Serves one connection until it's over. Whoever reaches the port of a devbox may use the services in its name.
 pub fn serve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, move c: gatepane.conn.Conn)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs }
 {

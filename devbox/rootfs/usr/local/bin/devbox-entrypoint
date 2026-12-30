@@ -61,5 +61,7 @@ set +a
     done
 ) &
 
+gatepane-helper &
+
 mkdir -p /run/sshd
 exec /usr/sbin/sshd -D -e

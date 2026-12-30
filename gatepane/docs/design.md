@@ -6,21 +6,34 @@ Lets AI agents use company APIs without ever seeing the keys. To try it: `dev/ru
 
 - **Outside the agent's machine:** whatever an agent reads reaches the inference provider, so a key it can read counts as shared.
 - **No settings for programs:** the services' names lead to Gatepane, which has a certificate authority of its own.
-- **Networks instead of tokens:** whoever reaches the agents' port may use everything that's allowed. The website is in another
-  network, and ports are bound to interfaces, because an agent with root could get around addresses.
+- **Networks instead of tokens:** each devbox reaches Gatepane through a network of its own, and that's how Gatepane knows who asks.
+  Whoever reaches that port may use everything that's allowed. The website is in another network, and ports are bound to
+  interfaces, because an agent with root could get around addresses.
+- **One person per devbox:** they see and approve only what their own AI asks for. Rules count for all devboxes.
+- **The management is an account of its own.** It sets rules and invites people, but approves nothing.
+- **Security keys instead of passwords:** a link registers one, and then it logs in, with its PIN. There's no other login, so
+  Gatepane depends on no other service. `gatepane link CONFIG` prints a link for the management, for the start and for emergencies.
+- **Four levels** for each action and secret: `allow`, `approval` (a click), `yubikey` (a touch, too) and `deny`. A security key signs
+  exactly the method, address and body of one approval, so a stolen login or a changed website can't approve something else
+  later. Changing rules, keys or links needs the PIN as well.
+- **One login for the devbox, too:** whoever is logged in gets a code from OpenCode that works once, and their app uses it directly at
+  the devbox. A helper in the devbox waits for that, so Gatepane needs neither OpenCode's password nor a way into the devbox.
+- **Requests belong to a conversation:** the helper finds the process that sent a request and the conversation that started it, so
+  that Voxpane shows it there. This is only for display. An agent could fake it, and requests from containers have none.
+- **Secrets** count for an hour or a day, and only in the devbox that asked. Only the management can allow them for good.
 - **Fail instead of wait:** a request that needs approval fails at once, because most programs give up after a minute. Later the
   agent runs the same program again.
 - **Sent at most once per approval,** exactly as shown. If the connection breaks, the outcome is unknown and nothing is repeated.
 - **No database:** a restart forgets waiting requests.
 - **Everything is denied by default.** If several actions match, all have to accept the request and the strictest choice counts, so
   each file can be reviewed on its own.
-- **Rules need a deployment,** so that a person has read them. The website only sets allow, approval or deny.
+- **Rules need a deployment,** so that a person has read them. The website only sets the level.
 
 ## Open
 
-- **No person has reviewed the code yet**, and [Blood](https://github.com/anomalyco/blood) is pre-alpha with unaudited TLS.
-- A second factor for each approval. Until then, a stolen login session can approve.
-- Voxpane should show waiting requests. To approve there, it needs a login that the agent can't reach.
+- **No person has reviewed the code yet**, above all the login (`src/login.blood`, `src/passkey.blood`, `src/people.blood`), and [Blood](https://github.com/anomalyco/blood) is pre-alpha with unaudited TLS.
+- The website shows what a security key signs, so whoever controls the browser can show something else.
+- Requests show their raw JSON.
 - Keys that sign requests, or have to be renewed (OAuth).
 - Rules can't calculate, e.g. the total of an invoice.
-- Rights per person.
+- Rules per devbox.

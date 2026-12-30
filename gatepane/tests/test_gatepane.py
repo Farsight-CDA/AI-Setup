@@ -6,13 +6,15 @@ import json
 import pathlib
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from urllib.parse import quote
 
 from fake_api import FakeApi
 from fake_vault import FakeVault, login, secret
-from gatepane import API_TOKEN, Gatepane, free_port, read_answer
+from fake_key import FakeKey, encode
+from gatepane import Gatepane, free_port, read_answer
 
 HOST = "api.invoices.example"
 OPEN = "open.example"
@@ -27,7 +29,7 @@ COUNTER = itertools.count(1)
 
 ACTIONS = {
     "contacts.view": "allow", "invoices.view": "allow", "invoices.create_draft": "allow",
-    "invoices.finalize": "approval", "files.upload": "approval", "search": "allow",
+    "invoices.finalize": "approval", "files.upload": "yubikey", "search": "allow",
 }
 # One thing is denied, one needs approval, the rest is allowed.
 OPEN_PACKAGE = {
@@ -82,7 +84,7 @@ class Case(unittest.TestCase):
         cls.api.close()
         log = cls.gate.log()
         shutil.rmtree(cls.folder)
-        for value in [API_TOKEN, *KEYS.values()]:
+        for value in [*KEYS.values(), *(login.split("=")[1] for login in cls.gate.logins.values())]:
             assert value not in log, "a secret is in the log"
 
     def setUp(self):
@@ -119,18 +121,129 @@ class Keys(Case):
 
 
 class Login(Case):
-    def test_only_the_group_gets_in(self):
+    def test_nothing_without_a_login(self):
         id = self.ask()["id"]
-        for groups in ("", "staff", "gate-admins2", "Gate-Admins"):
-            headers = {"Remote-User": "alice", "Remote-Groups": groups, "Origin": self.gate.url}
-            for method, path, data in (("GET", "/", None), ("GET", "/api/me", None), ("GET", "/api/requests", None), ("GET", f"/api/requests/{id}", None),
-                                       ("GET", "/api/events", None), ("POST", f"/api/requests/{id}/approve", {}), ("POST", f"/api/requests/{id}/deny", {})):
-                with self.subTest(f"{groups} {method} {path}"):
-                    self.assertEqual(self.gate.web(method, path, data, headers).error, "wrong_group")
-        self.assertEqual(self.gate.admin("POST", f"/api/requests/{id}/approve", {}, who="bob").status, 200)
-        self.assertEqual(self.gate.result(id).status, 201)
-        self.assertIn('"who":"bob"', self.gate.log())
-        self.assertIn('"who":"127.0.0.1"', self.gate.log())
+        good = {"Origin": self.gate.url}
+        management, bob = self.gate.logins["management"], self.gate.logins["bob"]
+        token = self.gate.logins["alice"].split("=")[1]
+        for headers in ({}, {"Cookie": "__Host-gatepane=x"}, {"Cookie": management}, {"Cookie": f"__Host-gatepane-management={token}"}, {"Authorization": "Bearer x"},
+                        {"Authorization": f"Bearer {management.split('=')[1]}"}, {"Remote-User": "alice", "Remote-Groups": "admins"}):
+            for method, path, data in (("GET", "/api/me", None), ("GET", "/api/requests", None), ("GET", f"/api/requests/{id}", None), ("GET", "/api/events", None), ("GET", "/api/grants", None),
+                                       ("GET", "/api/keys", None), ("POST", f"/api/requests/{id}/approve", {}), ("POST", f"/api/requests/{id}/deny", {}), ("POST", "/api/keys/start", {})):
+                with self.subTest(f"{headers} {method} {path}"):
+                    self.assertEqual(self.gate.web(method, path, data, {**good, **headers}).error, "login_required")
+        for headers in ({"Cookie": self.gate.logins["alice"]}, {"Cookie": f"__Host-gatepane-management={token}"}, {"Authorization": f"Bearer {token}"}):
+            for method, path, data in (("GET", "/services", None), ("GET", "/people", None), ("PUT", "/secrets", {"secrets": []}), ("POST", "/people/bob/link", {})):
+                self.assertEqual(self.gate.web(method, f"/api/manage{path}", data, {**good, **headers}).error, "login_required")
+        # Somebody else doesn't even get to know that the request exists.
+        self.assertEqual(self.gate.person("GET", "/api/requests", who="bob").json["requests"], [])
+        for method, path in (("GET", ""), ("GET", "/body"), ("POST", "/approve"), ("POST", "/deny")):
+            self.assertEqual(self.gate.person(method, f"/api/requests/{id}{path}", {} if method == "POST" else None, who="bob").status, 404)
+        self.assertEqual(self.gate.person("GET", f"/api/requests/{id}").json["state"], "waiting")
+
+    def test_wrong_signatures(self):
+        key = self.gate.keys["alice"]
+        self.assertEqual(self.gate.login(key).json["account"], "alice")
+        for name, more in {"without the PIN": {"pin": False}, "without a touch": {"flags": 4}, "another website": {"origin": "https://evil.example"}, "another name": {"rp_id": "evil.example"},
+                           "another kind": {"kind": "webauthn.create"}, "in a frame": {"crossOrigin": True}, "another challenge": {"challenge": "AAAA"}}.items():
+            with self.subTest(name):
+                self.assertEqual(self.gate.login(key, **more).status, 400)
+        self.assertEqual(self.gate.login(FakeKey(self.folder, self.gate.url)).status, 400)
+        challenge = self.gate.post("/api/login/start", {}).json["challenge"]
+        signed = key.sign(challenge)
+        self.assertEqual(self.gate.post("/api/login", {**signed, "id": self.gate.keys["bob"].id}).status, 400)
+        self.assertEqual(self.gate.post("/api/login", signed).status, 200)
+        self.assertEqual(self.gate.post("/api/login", signed).status, 400, "a signature works twice")
+
+    def test_apps_get_a_token(self):
+        challenge = self.gate.post("/api/login/start", {}).json["challenge"]
+        answer = self.gate.web("POST", "/api/login", {**self.gate.keys["alice"].sign(challenge), "app": True})
+        self.assertIsNone(answer["Set-Cookie"])
+        headers = {"Authorization": f"Bearer {answer.json['token']}"}
+        id = self.ask()["id"]
+        self.assertEqual(self.gate.web("POST", f"/api/requests/{id}/approve", {}, headers).status, 200)
+        self.assertEqual(self.gate.web("POST", "/api/logout", {}, headers).status, 204)
+        self.assertEqual(self.gate.web("GET", "/api/me", headers=headers).status, 401)
+
+    def test_keys_and_links(self):
+        first, second = self.gate.keys["bob"], FakeKey(self.folder, self.gate.url)
+        # A stolen login isn't enough for another key.
+        self.assertEqual(self.gate.person("POST", "/api/keys/start", {}, who="bob", confirm=False).error, "confirmation_needed")
+        challenge = self.gate.person("POST", "/api/keys/start", {}, who="bob").json["challenge"]
+        body = {"name": "Backup", **second.create(challenge)}
+        self.assertEqual(self.gate.person("POST", "/api/keys", body, who="alice").status, 400)
+        self.assertEqual(self.gate.person("POST", "/api/keys", body, who="bob").status, 204)
+        self.assertEqual([k["name"] for k in self.gate.person("GET", "/api/keys", who="bob").json["keys"]], ["bob's key", "Backup"])
+        other = self.gate.cookie_of(self.gate.login(second))
+        self.assertEqual(self.gate.person("DELETE", f"/api/keys/{second.id}", {}, who="bob").status, 204)
+        self.assertEqual(self.gate.web("GET", "/api/me", headers={"Cookie": other}).status, 401)
+        self.assertEqual(self.gate.person("DELETE", f"/api/keys/{first.id}", {}, who="bob").status, 400, "the last key can't go")
+
+        # A new link ends everything from before, works once and survives a restart.
+        self.assertEqual(self.gate.person("POST", "/api/manage/people/bob/link", {}, who="management", confirm=False).error, "confirmation_needed")
+        old = self.gate.admin("POST", "/people/bob/link", {}).json["url"]
+        self.assertEqual(self.gate.login(first).status, 400)
+        self.assertEqual(self.gate.person("GET", "/api/me", who="bob").status, 401)
+        link = self.gate.admin("POST", "/people/bob/link", {}).json["url"]
+        self.assertEqual(self.gate.post("/api/link/start", {"link": old.split("#")[1]}).status, 400)
+        self.gate.stop()
+        self.gate.start()
+        self.assertEqual(self.gate.person("GET", "/api/me").json["account"], "alice")
+        self.gate.join("bob", link)
+        self.assertEqual(self.gate.post("/api/link/start", {"link": link.split("#")[1]}).status, 400)
+        self.assertNotIn(link.split("#")[1], (self.folder / "data" / "people.json").read_text())
+
+        # The management can have several people.
+        before = self.gate.keys["management"]
+        link = self.gate.link()
+        self.gate.join("management", link)
+        self.assertEqual(self.gate.post("/api/link/start", {"link": link.split("#")[1]}).status, 400)
+        self.assertEqual(self.gate.login(before).json["management"], True)
+
+
+class Helper(Case):
+    def test_code_for_an_app(self):
+        def helper(body: dict, answers: list, devbox="alice"):
+            wanted = self.gate.agent("GET", "/helper", devbox=devbox)
+            answers += [wanted, self.gate.agent("POST", f"/helper/{wanted.json['id']}", json.dumps(body).encode(), devbox=devbox)]
+        for code, status in (("Ab-_123456789", 204), ("x/../../evil#", 400), ("", 400)):
+            with self.subTest(code):
+                answers: list = []
+                thread = threading.Thread(target=helper, args=({"code": code, "expires_in": 300}, answers))
+                thread.start()
+                if status == 204:
+                    self.assertEqual(self.gate.person("POST", "/api/connect", {}).json, {"url": "https://code-alice.example", "code": code, "expires_in": 300})
+                else:
+                    # Nobody else can answer it, and a wrong code doesn't get through.
+                    asking = threading.Thread(target=self.gate.person, args=("POST", "/api/connect", {}))
+                    asking.start()
+                    thread.join()
+                    self.assertEqual(self.gate.agent("POST", f"/helper/{answers[0].json['id']}", b'{"code": "Ab-_123456789"}', devbox="bob").status, 404)
+                    self.assertEqual(self.gate.agent("POST", f"/helper/{answers[0].json['id']}", b'{"code": "Ab-_123456789"}').status, 204)
+                    asking.join()
+                thread.join()
+                self.assertEqual(answers[1].status, status, answers[1])
+        self.assertNotIn("Ab-_123456789", self.gate.log())
+
+    def test_conversation_of_a_request(self):
+        def helper(session: str):
+            wanted = self.gate.agent("GET", "/helper").json
+            self.assertGreater(wanted["port"], 0)
+            self.assertEqual(self.gate.agent("POST", f"/helper/{wanted['id']}", json.dumps({"session": session}).encode()).status, 204)
+
+        def ask(session: str) -> dict:
+            thread = threading.Thread(target=helper, args=(session,))
+            thread.start()
+            time.sleep(0.3)
+            id = self.ask(body={**INVOICE, "title": "Always the same"})["id"]
+            thread.join()
+            return self.gate.person("GET", f"/api/requests/{id}").json
+        first = ask("ses_one")
+        self.assertEqual(first["session"], "ses_one")
+        self.assertEqual(ask("")["session"], "ses_one")
+        again = ask("ses_two")
+        self.assertEqual((again["id"], again["session"]), (first["id"], "ses_two"), "the conversation that asked last")
+        self.assertEqual(self.gate.person("POST", "/api/connect", {}, who="bob").error, "no_address")
 
 
 class Bypassing(Case):
@@ -162,13 +275,13 @@ class Bypassing(Case):
 
 class Approval(Case):
     def state(self, id: str) -> str:
-        return self.gate.admin("GET", f"/api/requests/{id}").json["state"]
+        return self.gate.person("GET", f"/api/requests/{id}").json["state"]
 
     def test_approved_once_and_sent_unchanged(self):
         data = json.dumps(INVOICE, indent=3).encode()
         pending = self.gate.call("POST", FINALIZE, data, {"Content-Type": "application/json", "X-Extra": "1"})
         pending = {"id": pending.id}
-        shown = self.gate.admin("GET", f"/api/requests/{pending['id']}").json
+        shown = self.gate.person("GET", f"/api/requests/{pending['id']}").json
         self.assertEqual(shown["request"]["body"]["text"].encode(), data)
         self.assertEqual(shown["request"]["url"], f"https://{HOST}{FINALIZE}")
         self.assertIn("Beispiel GmbH", shown["summary"])
@@ -176,7 +289,7 @@ class Approval(Case):
         self.assertIn(["X-Extra", "1"], shown["request"]["headers"])
 
         with concurrent.futures.ThreadPoolExecutor(20) as pool:
-            answers = list(pool.map(lambda _: self.gate.admin("POST", f"/api/requests/{pending['id']}/approve", {}).status, range(20)))
+            answers = list(pool.map(lambda _: self.gate.person("POST", f"/api/requests/{pending['id']}/approve", {}).status, range(20)))
         self.assertEqual(sorted(answers), [200] + [409] * 19)
         result = self.gate.result(pending["id"])
         self.assertEqual((result.status, result["Gatepane-Request"], result.error), (201, pending["id"], None))
@@ -190,34 +303,46 @@ class Approval(Case):
         # Everything that's shown is sent, and nothing else apart from what the connection needs.
         self.assertEqual(sorted(set(headers) - {n for n, _ in shown["request"]["headers"]}), ["Authorization", "Connection", "Content-Length", "Host"])
         self.assertEqual(self.gate.result(pending["id"]).json, result.json)
-        self.assertEqual(self.gate.admin("GET", f"/api/requests/{pending['id']}").json["state"], "answered")
+        self.assertEqual(self.gate.person("GET", f"/api/requests/{pending['id']}").json["state"], "answered")
 
     def test_denied(self):
         id = self.ask()["id"]
-        self.assertEqual(self.gate.admin("POST", f"/api/requests/{id}/deny", {"reason": "Falscher Kunde"}).json, {"state": "denied"})
+        self.assertEqual(self.gate.person("POST", f"/api/requests/{id}/deny", {}).json, {"state": "denied"})
         answer = self.gate.result(id)
         self.refused(answer, 403, "denied_by_user")
-        self.assertIn("The user denied this: Falscher Kunde", answer.json["message"])
+        self.assertEqual(answer.json["message"], "The user denied this.")
         self.assertEqual(self.gate.wait(id).json, {"decision": "denied", "message": answer.json["message"]})
-        self.assertEqual(self.gate.admin("POST", f"/api/requests/{id}/approve", {}).status, 409)
-        id = self.ask()["id"]
-        self.gate.admin("POST", f"/api/requests/{id}/deny", {})
-        self.assertEqual(self.gate.result(id).json["message"], "The user denied this.")
+        self.assertEqual(self.gate.person("POST", f"/api/requests/{id}/approve", {}).status, 409)
 
-    def test_token_cant_approve_but_deny(self):
-        id = self.ask()["id"]
-        answer = self.gate.token("POST", f"/api/requests/{id}/approve", {})
-        self.assertEqual((answer.status, answer.error), (403, "website_login_required"))
-        # Not even together with the header from the login, or with the website's address.
-        both = {"Authorization": f"Bearer {API_TOKEN}", "Remote-User": "alice", "Remote-Groups": "gate-admins", "Origin": self.gate.url}
-        self.assertEqual(self.gate.web("POST", f"/api/requests/{id}/approve", {}, both).status, 403)
-        self.assertEqual(self.state(id), "waiting")
-        self.assertEqual(self.gate.token("POST", f"/api/requests/{id}/deny", {}).status, 200)
+    def test_security_key_signs_exactly_this(self):
+        def upload(name: str) -> str:
+            data = f'--x\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: application/pdf\r\n\r\n%PDF\r\n--x\r\nContent-Disposition: form-data; name="type"\r\n\r\nreceipt\r\n--x--\r\n'
+            answer = self.gate.call("POST", "/v1/files", data.encode(), {"Content-Type": "multipart/form-data; boundary=x"})
+            self.assertEqual(answer.error, "approval_pending", answer)
+            return answer.id
+        one, two = upload("one.pdf"), upload("two.pdf")
+        self.assertTrue(self.gate.person("GET", f"/api/requests/{one}").json["strict"])
+        needed = self.gate.person("POST", f"/api/requests/{one}/approve", {}, confirm=False)
+        self.assertEqual((needed.error, needed.json["pin"], needed.json["keys"]), ("confirmation_needed", False, [self.gate.keys["alice"].id]))
+        headers = {"Cookie": self.gate.logins["alice"], "Origin": self.gate.url}
+
+        def send(id: str, body: dict, signed: dict):
+            return self.gate.web("POST", f"/api/requests/{id}/approve", body, {**headers, "Gatepane-Confirmation": encode(json.dumps(signed).encode())}).status
+        signed = self.gate.keys["alice"].sign(needed.json["challenge"], pin=False)
+        self.assertEqual(send(two, {}, signed), 400)
+        self.assertEqual(send(one, {"for": "day"}, signed), 400)
+        self.assertEqual(send(one, {}, self.gate.keys["bob"].sign(needed.json["challenge"])), 400)
+        self.assertEqual(send(one, {}, self.gate.keys["alice"].sign(self.gate.post("/api/login/start", {}).json["challenge"])), 400)
+        self.assertEqual((self.state(one), self.state(two)), ("waiting", "waiting"))
+        # A signed approval can't be used as a login either.
+        self.assertEqual(self.gate.post("/api/login", self.gate.keys["alice"].sign(needed.json["challenge"])).status, 400)
+        self.assertEqual(send(one, {}, signed), 200)
+        self.assertEqual(self.state(two), "waiting")
 
     def test_other_websites_cant_approve(self):
         id = self.ask()["id"]
         path = f"/api/requests/{id}/approve"
-        user = {"Remote-User": "alice", "Remote-Groups": "gate-admins"}
+        user = {"Cookie": self.gate.logins["alice"]}
         for headers in (user, {**user, "Origin": "https://evil.example"}, {**user, "Origin": "null"}, {**user, "Origin": self.gate.url + ".evil.example"}):
             self.assertEqual(self.gate.web("POST", path, {}, headers).status, 403, headers)
         good = {**user, "Origin": self.gate.url}
@@ -256,20 +381,20 @@ class Packages(Case):
 
 
 class Management(Case):
-    """Admins change services while Gatepane runs."""
+    """The management changes services while Gatepane runs."""
 
     services: list[dict] = []
 
     def setUp(self):
         super().setUp()
-        for s in self.gate.admin("GET", "/api/services").json["services"]:
-            self.assertEqual(self.gate.admin("DELETE", f"/api/services/{s['id']}").status, 204)
+        for s in self.gate.admin("GET", "/services").json["services"]:
+            self.assertEqual(self.gate.admin("DELETE", f"/services/{s['id']}", {}).status, 204)
         self.current = service("invoices", ACTIONS)
-        self.assertEqual(self.gate.admin("POST", "/api/services", self.current).status, 201)
+        self.assertEqual(self.gate.admin("POST", "/services", self.current).status, 201)
 
     def put(self, status=200, id="invoices", **more):
         body = {**self.current, **more}
-        answer = self.gate.admin("PUT", f"/api/services/{id}", body)
+        answer = self.gate.admin("PUT", f"/services/{id}", body)
         self.assertEqual(answer.status, status, answer)
         if status == 200:
             self.current = body
@@ -286,19 +411,17 @@ class Management(Case):
         self.assertEqual(self.gate.call("GET", "/v1/contacts").status, 200)
         self.assertEqual(dict(self.api.received[0]["headers"])["Authorization"], f"Bearer {OTHER_KEY}")
         with self.gate.connect() as open_before:
-            self.assertEqual(self.gate.admin("DELETE", "/api/services/invoices").status, 204)
+            self.assertEqual(self.gate.admin("DELETE", "/services/invoices", {}).status, 204)
             self.api.received.clear()
             open_before.sendall(f"GET /v1/contacts HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
             self.refused(read_answer(open_before), 403, "denied_by_rule")
         self.assertEqual(self.gate.agent("GET", "/services").json["services"], [])
-        self.assertEqual(self.gate.admin("DELETE", "/api/services/invoices").status, 404)
+        self.assertEqual(self.gate.admin("DELETE", "/services/invoices", {}).status, 404)
         self.assertEqual(self.saved(), [])
 
 
 class Secrets(Case):
     """Secrets that the AI may read itself, after a person approved them."""
-
-    more = {"login": {"header": "Remote-User", "admin_group": "gate-admins", "approver_group": "staff"}}
 
     @classmethod
     def configure(cls, config: dict) -> dict:
@@ -315,20 +438,24 @@ class Secrets(Case):
         key = {"id": "s-3", "name": "Tunnel / Key", "collectionIds": ["ai"], "notes": None, "sshKey": {"privateKey": "-----BEGIN-----\nabc\n-----END-----\n", "publicKey": "ssh-ed25519 AAAA", "keyFingerprint": "x"}}
         self.vault.items = [login("s-1", "PostgreSQL Reader", "pass word", "ai"), secret("s-2", "Schlüssel ", "a note", PrivateKey="0xabc", Empty=""), key]
         self.vault.items[0]["login"]["username"] = "reader"
-        for s in self.gate.admin("GET", "/api/secrets").json["secrets"]:
-            if s["allowed"]:
-                self.assertEqual(self.gate.admin("DELETE", f"/api/secrets/{s['source']}/{s['entry']}").status, 204)
+        for g in self.gate.person("GET", "/api/grants").json["grants"]:
+            self.assertEqual(self.gate.person("DELETE", f"/api/grants/{g['source']}/{g['entry']}", {}).status, 204)
+        self.choose("approval")
 
-    def read(self, name="PostgreSQL Reader", field="password"):
-        return self.gate.agent("GET", f"/secrets/{quote(name, safe='')}/{quote(field, safe='')}")
+    def choose(self, then: str, entry="s-1", name="PostgreSQL Reader"):
+        answer = self.gate.admin("PUT", "/secrets", {"secrets": [{"source": "vault", "entry": entry, "name": name, "then": then}]})
+        self.assertEqual(answer.status, 204, answer)
+
+    def read(self, name="PostgreSQL Reader", field="password", devbox="alice"):
+        return self.gate.agent("GET", f"/secrets/{quote(name, safe='')}/{quote(field, safe='')}", devbox=devbox)
 
     def pending(self, **more) -> str:
         answer = self.read(**more)
         self.assertEqual((answer.status, answer.error), (403, "approval_pending"), answer)
         return answer.id
 
-    def approve(self, id: str, span: str | None = "hour", status=200, groups="gate-admins"):
-        answer = self.gate.web("POST", f"/api/requests/{id}/approve", {"for": span} if span else {}, {"Remote-User": "alice", "Remote-Groups": groups, "Origin": self.gate.url})
+    def approve(self, id: str, span: str | None = "hour", status=200):
+        answer = self.gate.person("POST", f"/api/requests/{id}/approve", {"for": span} if span else {})
         self.assertEqual(answer.status, status, answer)
         return answer
 
@@ -336,11 +463,11 @@ class Secrets(Case):
         id = self.pending()
         self.assertEqual(self.pending(field="username"), id)
         self.gate.agent("POST", f"/requests/{id}/note", b"To look something up")
-        shown = self.gate.admin("GET", f"/api/requests/{id}")
+        shown = self.gate.person("GET", f"/api/requests/{id}")
         self.assertEqual((shown.json["summary"], shown.json["service_title"], shown.json["note"]), ("Use the secret “PostgreSQL Reader”", "vault", "To look something up"))
         self.assertEqual((shown.json["request"], shown.json["secret"]), (None, {"name": "PostgreSQL Reader", "fields": ["username", "password"], "asked": ["password", "username"]}))
         self.assertNotIn(b"pass word", shown.body)
-        for wrong in (None, "", "forever", "Always"):
+        for wrong in (None, "", "forever", "always"):
             self.approve(id, wrong, 400)
         self.assertEqual(self.approve(id).json, {"state": "granted"})
         self.assertEqual(self.gate.wait(id).json, {"decision": "approved", "message": "Run the same command again."})
@@ -348,8 +475,22 @@ class Secrets(Case):
         self.assertEqual((answer.status, answer.body, answer.error), (200, b"pass word", None))
         self.assertEqual(self.read(field="username").body, b"reader")
         self.approve(id, status=409)
-        # One approval is for one secret.
+        # One approval is for one secret in one devbox.
         self.pending(name="Schlüssel", field="notes")
+        self.pending(devbox="bob")
+        self.assertEqual(self.gate.person("GET", "/api/grants", who="bob").json["grants"], [])
+
+    def test_levels(self):
+        self.assertTrue(self.gate.person("GET", f"/api/requests/{self.pending(name='Tunnel / Key', field='private_key')}").json["strict"], "a new secret needs a security key")
+        self.choose("allow")
+        self.assertEqual((self.read().body, self.read(devbox="bob").body), (b"pass word", b"pass word"))
+        self.choose("yubikey")
+        id = self.pending(devbox="bob")
+        self.assertEqual(self.gate.person("POST", f"/api/requests/{id}/approve", {"for": "day"}, who="bob", confirm=False).error, "confirmation_needed")
+        self.choose("deny")
+        self.assertEqual(self.gate.agent("GET", f"/wait/{id}", devbox="bob").json["decision"], "denied")
+        self.assertEqual((self.read().status, self.read().error), (403, "denied_by_rule"))
+        self.assertNotIn("PostgreSQL Reader", [s["name"] for s in self.gate.agent("GET", "/secrets").json["secrets"]])
 
 
 if __name__ == "__main__":

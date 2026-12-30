@@ -157,7 +157,7 @@ pub fn run_sender(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.St
                 .Err(.Unknown) => (.OutcomeUnknown, .None),
             }
             let status = if answer is .Some(found) { found.status } else { 0 }
-            gatepane.app.log("", entry.service, entry.message.method, entry.message.target, "approved:${state.name()}", status)
+            gatepane.app.log(entry.who, entry.service, entry.message.method, entry.message.target, "approved:${state.name()}", status)
             gatepane.store.finish(shelf, entry.id, state, move answer, keep)
         } else {
             std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })

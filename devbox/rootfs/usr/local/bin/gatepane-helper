@@ -1,0 +1,43 @@
+#!/bin/sh
+# Does two things for Gatepane, which can't look into the devbox:
+# - Connects apps. Whoever is logged in to Gatepane gets a code from OpenCode that works once, instead of running `pair` here.
+# - Finds the conversation behind a request, so that Voxpane can show the approval there.
+set -u
+
+gatepane=https://gatepane.internal/helper
+
+# OpenCode gives each shell command the ID of its session, and every program inherits it. A program can also drop it, so this
+# looks at the ones that started it, too.
+session_of() {
+    pid=$(ss -Htnp state established "sport = :$1" | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -n 1)
+    while [ "${pid:-0}" -gt 1 ]; do
+        found=$(tr '\0' '\n' < "/proc/$pid/environ" 2> /dev/null | sed -n 's/^OPENCODE_SESSION_ID=\(ses_[A-Za-z0-9-]*\)$/\1/p' | head -n 1)
+        [ -z "$found" ] || break
+        pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+    done
+    [ -n "${found:-}" ] || return 0
+    # People see the conversation that started a subagent, not the one of the subagent.
+    for _ in 1 2 3 4 5; do
+        parent=$(opencode api get "/api/session/$found" 2> /dev/null | jq -r '.data.parentID // empty')
+        [ -n "$parent" ] || break
+        found=$parent
+    done
+    echo "$found"
+}
+
+while true; do
+    # Without anything to do, this comes back empty after a minute.
+    if ! task=$(curl -fsS --max-time 90 "$gatepane" 2> /dev/null); then
+        sleep 15
+        continue
+    fi
+    [ -n "$task" ] || continue
+    id=$(printf %s "$task" | jq -r .id)
+    port=$(printf %s "$task" | jq -r '.port // empty')
+    if [ -n "$port" ]; then
+        found=
+        printf '{"session":"%s"}' "$(session_of "$port")"
+    else
+        opencode api post /api/pair 2> /dev/null
+    fi | curl -fsS --max-time 10 --data-binary @- "$gatepane/$id" || echo "Gatepane didn't take the answer of its helper." >&2
+done

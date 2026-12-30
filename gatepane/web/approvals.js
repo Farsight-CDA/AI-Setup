@@ -1,4 +1,4 @@
-import { call, choice, el, fail, logo, main, nameOf, send, time, visible } from "/common.js";
+import { call, choice, el, fail, icon, logo, main, nameOf, send, time, visible } from "/common.js";
 
 // What people decided. How the service answered is only for the AI.
 const DECIDED = { denied: "Denied", expired: "Expired", withdrawn: "Withdrawn by the AI" };
@@ -46,7 +46,7 @@ function highlight(json) {
 }
 
 function copyButton(text) {
-  const button = el("button", { class: "small", onclick: async () => {
+  const button = el("button", { class: "button small", onclick: async () => {
     try { await navigator.clipboard.writeText(text); button.textContent = "Copied"; } catch { button.textContent = "Can't copy"; }
     setTimeout(() => { button.textContent = "Copy"; }, 2000);
   } }, "Copy");
@@ -59,38 +59,52 @@ function size(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-const said = (note) => (note ? [el("div", { class: "said" }, el("p", { class: "quiet" }, "The AI says"), el("p", { class: "text" }, visible(note)))] : []);
+const said = (note) => (note ? [el("div", { class: "said" }, el("small", {}, "The AI says"), el("p", { class: "text" }, visible(note)))] : []);
+
+const from = (entry) => el("div", { class: "from" }, logo(entry.service_title), `${nameOf(entry.service_title)}, ${time(entry.created_at)}`,
+  entry.strict ? el("span", { class: "needs" }, icon("key"), "YubiKey") : "");
 
 // All that wait
+
+const grants = el("div", { class: "page" });
+grants.style.padding = "0";
 
 function drawList() {
   const all = [...waiting.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
   document.title = all.length ? `(${all.length}) Gatepane` : "Gatepane";
-  if (!all.length) {
-    main.replaceChildren(el("div", { class: "nothing" }, el("h1", {}, "Nothing to approve"), el("p", { class: "quiet" }, "New requests appear here by themselves.")));
-    return;
-  }
   main.replaceChildren(
-    el("h1", {}, all.length === 1 ? "1 request needs your approval" : `${all.length} requests need your approval`),
-    ...all.map((entry) => el("a", { class: "panel card", href: `/requests/${entry.id}` },
-      el("div", { class: "line" }, logo(nameOf(entry.service_title)),
-        el("div", {}, el("h2", {}, visible(entry.summary)), el("p", { class: "quiet" }, `${nameOf(entry.service_title)}, ${time(entry.created_at)}`))),
-      ...said(entry.note))));
+    ...(all.length ? [el("h1", {}, all.length === 1 ? "1 request needs your approval" : `${all.length} requests need your approval`)]
+      : [el("div", { class: "card nothing" }, el("h1", {}, "Nothing to approve"), el("p", { class: "quiet" }, "New requests appear here by themselves."))]),
+    ...all.map((entry) => el("a", { class: "card", href: `/requests/${entry.id}` }, from(entry), el("h3", {}, visible(entry.summary)), ...said(entry.note))),
+    grants);
+}
+
+async function loadGrants() {
+  const all = (await call("/api/grants")).grants;
+  const row = (grant) => {
+    const revoke = el("button", { class: "button small", onclick: async () => {
+      revoke.disabled = true;
+      try { await send("DELETE", `/api/grants/${grant.source}/${encodeURIComponent(grant.entry)}`, {}); } catch (error) { if (error.status !== 404) return fail(error); }
+      loadGrants().catch(fail);
+    } }, "Revoke");
+    return el("div", { class: "row" }, el("div", {}, visible(grant.name), el("small", {}, `Until ${time(grant.until)}`)), revoke);
+  };
+  grants.replaceChildren(...(all.length ? [el("h2", {}, "Secrets the AI can use"), el("div", { class: "rows" }, ...all.map(row))] : []));
 }
 
 // One request
 
 const note = el("div");
+const head = el("div");
 const bar = el("div", { class: "bar", role: "region", "aria-label": "Decision" });
 let shown = null;
-let admin = false;
 
 function content(body) {
   if (body.files.length || body.fields.length) {
     return [
-      ...body.files.map((file, i) => el("div", { class: "file" },
-        el("div", {}, el("p", {}, visible(file.name || "(no name)")), el("p", { class: "quiet" }, visible(file.content_type || "no type"), `, ${size(file.size)}`)),
-        el("a", { class: "button small", href: `/api/requests/${id}/files/${i}` }, "Download"))),
+      el("div", { class: "rows" }, ...body.files.map((file, i) => el("div", { class: "row" },
+        el("div", {}, visible(file.name || "(no name)"), el("small", {}, visible(file.content_type || "no type"), `, ${size(file.size)}`)),
+        el("a", { class: "button small", href: `/api/requests/${id}/files/${i}` }, "Download")))),
       ...body.fields.map(([name, text]) => el("pre", {}, visible(name), ": ", visible(text))),
     ];
   }
@@ -101,34 +115,25 @@ function content(body) {
 
 async function decide(what, body) {
   for (const button of bar.querySelectorAll("button")) button.disabled = true;
-  try { await send("POST", `/api/requests/${id}/${what}`, body); } catch (error) {
+  try { await send("POST", `/api/requests/${id}/${what}`, body, shown.summary); } catch (error) {
     // Somebody else was faster, or it expired.
     if (error.status === 409) return loadOne();
     drawChoice();
-    bar.firstChild.prepend(el("p", { class: "bad grow", role: "alert" }, error.message));
+    bar.prepend(el("p", { class: "bad grow", role: "alert" }, error.message));
     return;
   }
   location.href = "/";
 }
 
 function drawChoice() {
-  const spans = [["hour", "1 hour"], ["day", "1 day"], ...(admin ? [["always", "Always"]] : [])];
-  const span = shown.secret ? choice("for", "How long the AI may use it", spans, "hour") : "";
-  const approve = () => decide("approve", span ? { for: span.querySelector(":checked").value } : {}).catch(fail);
-  bar.replaceChildren(el("div", {}, span,
-    el("button", { class: "bad", onclick: drawDeny }, "Deny"),
-    el("button", { class: "go", onclick: approve }, "Approve")));
-}
-
-function drawDeny() {
-  const reason = el("input", { class: "grow", maxlength: "500", placeholder: "What should the AI know? (optional)", "aria-label": "Reason for the AI, optional" });
-  bar.replaceChildren(el("form", { onsubmit: (event) => { event.preventDefault(); decide("deny", { reason: reason.value }).catch(fail); } },
-    reason, el("button", { type: "button", onclick: drawChoice }, "Cancel"), el("button", { class: "bad" }, "Deny")));
-  reason.focus();
+  const approve = () => decide("approve", shown.secret ? { for: main.querySelector("[name=for]:checked").value } : {}).catch(fail);
+  bar.replaceChildren(
+    el("button", { class: "button plain", onclick: () => decide("deny", {}).catch(fail) }, "Deny"),
+    el("button", { class: shown.strict ? "button key" : "button go", onclick: approve }, ...(shown.strict ? [icon("key"), "Approve with YubiKey"] : ["Approve"])));
 }
 
 function drawDecided(state) {
-  bar.replaceChildren(el("div", {}, el("p", { class: "grow", role: "status" }, DECIDED[state] ?? "Approved"), el("a", { class: "button", href: "/" }, "All requests")));
+  bar.replaceChildren(el("p", { class: "grow", role: "status" }, DECIDED[state] ?? "Approved"), el("a", { class: "button", href: "/" }, "All requests"));
 }
 
 async function loadOne() {
@@ -139,40 +144,43 @@ async function loadOne() {
       el("p", { class: "quiet" }, "It was decided more than an hour ago, or Gatepane was restarted."), el("a", { class: "button", href: "/" }, "All requests")));
     return;
   }
-  const before = shown?.state;
+  const before = shown;
   shown = entry;
+  head.replaceChildren(from(entry));
   note.replaceChildren(...said(entry.note));
   if (entry.secret) drawFields(entry.secret);
-  if (entry.state === before) return;
+  if (entry.state === before?.state && entry.strict === before.strict) return;
   document.title = `${entry.summary} – Gatepane`;
   if (entry.state === "waiting") drawChoice(); else drawDecided(entry.state);
   if (before) return;
   main.replaceChildren(
-    el("p", {}, el("a", { class: "quiet", href: "/" }, "← All requests")),
+    el("a", { class: "quiet small", href: "/" }, "← All requests"),
+    head,
     el("h1", {}, visible(entry.summary)),
-    el("p", { class: "quiet" }, `${nameOf(entry.service_title)}, ${time(entry.created_at)}`, entry.state === "waiting" ? `, expires ${time(entry.expires_at)}` : ""),
     note,
     entry.details ? el("p", {}, entry.details) : "",
-    ...(entry.secret ? [secretPanel] : requestParts(entry.request)),
+    ...(entry.secret ? secretParts(entry) : requestParts(entry.request)),
     bar);
 }
 
-const secretPanel = el("section", { class: "panel" });
+const fieldList = el("div", { class: "rows" });
 
 function drawFields({ fields, asked }) {
-  secretPanel.replaceChildren(el("h2", {}, "What the AI can read"),
-    el("ul", {}, ...fields.map((field) => el("li", {}, visible(field), asked.includes(field) ? el("span", { class: "quiet" }, " – it asked for this") : ""))),
-    fields.length > asked.length ? el("p", { class: "quiet" }, "Your approval is for all of these fields.") : "");
+  fieldList.replaceChildren(...fields.map((field) => el("div", { class: "row" }, el("div", {}, visible(field)), asked.includes(field) ? el("span", { class: "quiet small" }, "Asked for this") : "")));
 }
 
+const secretParts = (entry) => [
+  el("h2", {}, "What the AI in your devbox can read"), fieldList,
+  ...(entry.state === "waiting" ? [el("h2", {}, "For how long?"), choice("for", "How long the AI may use it", [["hour", "1 hour"], ["day", "1 day"]], "hour", true)] : []),
+];
+
 const requestParts = (request) => [
-  el("section", { class: "panel" },
-    el("div", { class: "title" }, el("h2", {}, "What will be sent"), request.body?.text ? copyButton(request.body.text) : ""),
-    el("pre", {}, request.method, " ", visible(request.url)),
-    ...(request.body ? content(request.body) : [])),
-  el("details", { class: "panel" }, el("summary", {}, "Headers"),
+  el("div", { class: "title" }, el("h2", {}, "What will be sent"), request.body?.text ? copyButton(request.body.text) : ""),
+  el("pre", {}, request.method, " ", visible(request.url)),
+  ...(request.body ? content(request.body) : []),
+  el("details", {}, el("summary", { class: "quiet" }, "Headers"),
     el("pre", {}, ...request.headers.flatMap(([name, value]) => [visible(name), ": ", visible(value), "\n"])),
-    el("p", { class: "quiet" }, "Gatepane adds the key when it sends the request.")),
+    el("p", { class: "quiet small" }, "Gatepane adds the key when it sends the request.")),
 ];
 
 // Start
@@ -182,6 +190,7 @@ async function loadList() {
   waiting.clear();
   for (const entry of requests) waiting.set(entry.id, entry);
   drawList();
+  await loadGrants();
 }
 
 const load = () => (id ? loadOne() : loadList()).catch(fail);
@@ -200,10 +209,9 @@ function watch() {
 
 try {
   const me = await call("/api/me");
-  admin = me.admin;
-  document.getElementById("manage").hidden = !admin;
-  const logout = document.getElementById("logout");
-  if (me.logout_url) { logout.href = me.logout_url; logout.title = `Logged in as ${me.name}`; logout.hidden = false; }
+  const account = document.getElementById("account");
+  account.textContent = me.title;
+  account.hidden = false;
   await load();
   watch();
 } catch (error) { fail(error); }
