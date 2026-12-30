@@ -1,0 +1,436 @@
+{
+	"name": "devbox-explorer",
+	"displayName": "Devbox Explorer",
+	"description": "Repository switcher and file/solution explorer for devboxes.",
+	"version": "0.15.2",
+	"publisher": "farsight-cda",
+	"private": true,
+	"license": "AGPL-3.0-only",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Farsight-CDA/AI-Setup",
+		"directory": "explorer"
+	},
+	"engines": {
+		"vscode": "^1.146.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"extensionKind": [
+		"workspace"
+	],
+	"main": "./dist/extension.js",
+	"activationEvents": [
+		"*"
+	],
+	"contributes": {
+		"configuration": {
+			"title": "Devbox Explorer",
+			"properties": {
+				"devboxExplorer.root": {
+					"type": "string",
+					"default": "/workspace",
+					"scope": "machine",
+					"description": "Directory containing repositories as <owner>/<repo>."
+				}
+			}
+		},
+		"viewsContainers": {
+			"activitybar": [
+				{
+					"id": "devboxExplorer",
+					"title": "Devbox",
+					"icon": "media/devbox.svg"
+				}
+			]
+		},
+		"views": {
+			"devboxExplorer": [
+				{
+					"id": "devboxExplorer.picker",
+					"type": "webview",
+					"name": "Repositories",
+					"when": "devboxExplorer.mode == picker"
+				},
+				{
+					"id": "devboxExplorer.tree",
+					"name": "Explorer",
+					"when": "devboxExplorer.mode != picker"
+				}
+			]
+		},
+		"commands": [
+			{
+				"command": "devboxExplorer.back",
+				"title": "Back to Repositories",
+				"category": "Devbox",
+				"icon": "$(arrow-left)"
+			},
+			{
+				"command": "devboxExplorer.searchRepositories",
+				"title": "Open Repository...",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.openSelectedInNewWindow",
+				"title": "Open Selected Repository in New Window",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.nextRepositoryTab",
+				"title": "Next Repository Tab",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.previousRepositoryTab",
+				"title": "Previous Repository Tab",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.showRepository",
+				"title": "Show Repository Tree",
+				"category": "Devbox",
+				"icon": "$(list-tree)"
+			},
+			{
+				"command": "devboxExplorer.showSolution",
+				"title": "Show Solution View",
+				"category": "Devbox",
+				"icon": "$(list-tree)"
+			},
+			{
+				"command": "devboxExplorer.showFiles",
+				"title": "Show File View",
+				"category": "Devbox",
+				"icon": "$(files)"
+			},
+			{
+				"command": "devboxExplorer.hideIgnored",
+				"title": "Hide Git-Ignored Files",
+				"category": "Devbox",
+				"icon": "$(eye-closed)"
+			},
+			{
+				"command": "devboxExplorer.showIgnored",
+				"title": "Show Git-Ignored Files",
+				"category": "Devbox",
+				"icon": "$(eye)"
+			},
+			{
+				"command": "devboxExplorer.refresh",
+				"title": "Refresh",
+				"category": "Devbox",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "devboxExplorer.revealFile",
+				"title": "Reveal in Devbox Explorer",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.followActiveEditor",
+				"title": "Follow Active Editor",
+				"category": "Devbox",
+				"icon": "$(pin)"
+			},
+			{
+				"command": "devboxExplorer.unfollowActiveEditor",
+				"title": "Stop Following Active Editor",
+				"category": "Devbox",
+				"icon": "$(pinned)"
+			},
+			{
+				"command": "devboxExplorer.refreshRepositories",
+				"title": "Refresh Repositories",
+				"category": "Devbox",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "devboxExplorer.openFile",
+				"title": "Open File",
+				"category": "Devbox",
+				"icon": "$(go-to-file)"
+			},
+			{
+				"command": "devboxExplorer.openToSide",
+				"title": "Open to the Side",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.copyPath",
+				"title": "Copy Path",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.copyRelativePath",
+				"title": "Copy Relative Path",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.findInFolder",
+				"title": "Find in Folder...",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.pickerOpen",
+				"title": "Open",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.pickerOpenInNewWindow",
+				"title": "Open in New Window",
+				"category": "Devbox"
+			},
+			{
+				"command": "devboxExplorer.pickerCopyPath",
+				"title": "Copy Path",
+				"category": "Devbox"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "devboxExplorer.back",
+					"when": "view == devboxExplorer.tree && devboxExplorer.hasRepo",
+					"group": "navigation@0"
+				},
+				{
+					"command": "devboxExplorer.showSolution",
+					"when": "view == devboxExplorer.tree && devboxExplorer.mode == files && devboxExplorer.hasSolution",
+					"group": "navigation@1"
+				},
+				{
+					"command": "devboxExplorer.showFiles",
+					"when": "view == devboxExplorer.tree && devboxExplorer.mode == solution",
+					"group": "navigation@1"
+				},
+				{
+					"command": "devboxExplorer.followActiveEditor",
+					"when": "view == devboxExplorer.tree && devboxExplorer.hasRepo && devboxExplorer.follow == off",
+					"group": "navigation@2"
+				},
+				{
+					"command": "devboxExplorer.unfollowActiveEditor",
+					"when": "view == devboxExplorer.tree && devboxExplorer.hasRepo && devboxExplorer.follow && devboxExplorer.follow != off",
+					"group": "navigation@2"
+				},
+				{
+					"command": "devboxExplorer.hideIgnored",
+					"when": "view == devboxExplorer.tree && devboxExplorer.hasRepo && !devboxExplorer.hideIgnored",
+					"group": "navigation@3"
+				},
+				{
+					"command": "devboxExplorer.showIgnored",
+					"when": "view == devboxExplorer.tree && devboxExplorer.hasRepo && devboxExplorer.hideIgnored",
+					"group": "navigation@3"
+				},
+				{
+					"command": "devboxExplorer.refresh",
+					"when": "view == devboxExplorer.tree && devboxExplorer.hasRepo",
+					"group": "navigation@4"
+				},
+				{
+					"command": "devboxExplorer.refreshRepositories",
+					"when": "view == devboxExplorer.picker",
+					"group": "navigation@1"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "devboxExplorer.openFile",
+					"when": "view == devboxExplorer.tree && viewItem =~ /^(project|solution)$/",
+					"group": "inline"
+				},
+				{
+					"command": "devboxExplorer.openFile",
+					"when": "view == devboxExplorer.tree && viewItem =~ /^(project|solution)$/",
+					"group": "navigation@1"
+				},
+				{
+					"command": "devboxExplorer.openToSide",
+					"when": "view == devboxExplorer.tree && viewItem =~ /^(file|project|solution)$/",
+					"group": "navigation@2"
+				},
+				{
+					"command": "devboxExplorer.findInFolder",
+					"when": "view == devboxExplorer.tree && viewItem == folder",
+					"group": "4_search@1"
+				},
+				{
+					"command": "devboxExplorer.copyPath",
+					"when": "view == devboxExplorer.tree && viewItem =~ /^(file|folder|project|solution)$/",
+					"group": "6_copypath@1"
+				},
+				{
+					"command": "devboxExplorer.copyRelativePath",
+					"when": "view == devboxExplorer.tree && viewItem =~ /^(file|folder|project|solution)$/",
+					"group": "6_copypath@2"
+				}
+			],
+			"editor/title/context": [
+				{
+					"command": "devboxExplorer.revealFile",
+					"when": "devboxExplorer.hasRepo && resourceScheme =~ /^(file|git)$/",
+					"group": "2_files@50"
+				}
+			],
+			"scm/resourceState/context": [
+				{
+					"command": "devboxExplorer.revealFile",
+					"when": "devboxExplorer.hasRepo && scmProvider == git",
+					"group": "navigation@50"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "devboxExplorer.back",
+					"when": "devboxExplorer.hasRepo && devboxExplorer.mode != picker"
+				},
+				{
+					"command": "devboxExplorer.revealFile",
+					"when": "devboxExplorer.hasRepo"
+				},
+				{
+					"command": "devboxExplorer.followActiveEditor",
+					"when": "devboxExplorer.hasRepo && devboxExplorer.follow == off"
+				},
+				{
+					"command": "devboxExplorer.unfollowActiveEditor",
+					"when": "devboxExplorer.hasRepo && devboxExplorer.follow && devboxExplorer.follow != off"
+				},
+				{
+					"command": "devboxExplorer.showSolution",
+					"when": "devboxExplorer.mode == files && devboxExplorer.hasSolution"
+				},
+				{
+					"command": "devboxExplorer.showFiles",
+					"when": "devboxExplorer.mode == solution"
+				},
+				{
+					"command": "devboxExplorer.hideIgnored",
+					"when": "devboxExplorer.mode != picker && !devboxExplorer.hideIgnored"
+				},
+				{
+					"command": "devboxExplorer.showIgnored",
+					"when": "devboxExplorer.mode != picker && devboxExplorer.hideIgnored"
+				},
+				{
+					"command": "devboxExplorer.openFile",
+					"when": "false"
+				},
+				{
+					"command": "devboxExplorer.openToSide",
+					"when": "false"
+				},
+				{
+					"command": "devboxExplorer.copyPath",
+					"when": "false"
+				},
+				{
+					"command": "devboxExplorer.copyRelativePath",
+					"when": "false"
+				},
+				{
+					"command": "devboxExplorer.findInFolder",
+					"when": "false"
+				},
+				{
+					"command": "devboxExplorer.openSelectedInNewWindow",
+					"when": "false"
+				},
+				{
+					"command": "devboxExplorer.nextRepositoryTab",
+					"when": "false"
+				},
+				{
+					"command": "devboxExplorer.previousRepositoryTab",
+					"when": "false"
+				},
+				{
+					"command": "devboxExplorer.pickerOpen",
+					"when": "false"
+				},
+				{
+					"command": "devboxExplorer.pickerOpenInNewWindow",
+					"when": "false"
+				},
+				{
+					"command": "devboxExplorer.pickerCopyPath",
+					"when": "false"
+				}
+			],
+			"webview/context": [
+				{
+					"command": "devboxExplorer.pickerOpen",
+					"when": "webview == devboxExplorer.picker && webviewSection == 'repo'",
+					"group": "navigation@1"
+				},
+				{
+					"command": "devboxExplorer.pickerOpenInNewWindow",
+					"when": "webview == devboxExplorer.picker && webviewSection == 'repo'",
+					"group": "navigation@2"
+				},
+				{
+					"command": "devboxExplorer.pickerCopyPath",
+					"when": "webview == devboxExplorer.picker && webviewSection == 'repo'",
+					"group": "6_copypath@1"
+				}
+			]
+		},
+		"keybindings": [
+			{
+				"command": "devboxExplorer.searchRepositories",
+				"key": "ctrl+o",
+				"when": "!terminalFocus"
+			},
+			{
+				"command": "workbench.action.files.openFile",
+				"key": "ctrl+r",
+				"when": "!terminalFocus"
+			},
+			{
+				"command": "devboxExplorer.openSelectedInNewWindow",
+				"key": "ctrl+enter",
+				"mac": "cmd+enter",
+				"when": "inQuickOpen && devboxExplorer.repoQuickPickVisible"
+			},
+			{
+				"command": "devboxExplorer.nextRepositoryTab",
+				"key": "tab",
+				"when": "inQuickOpen && devboxExplorer.repoQuickPickVisible"
+			},
+			{
+				"command": "devboxExplorer.previousRepositoryTab",
+				"key": "shift+tab",
+				"when": "inQuickOpen && devboxExplorer.repoQuickPickVisible"
+			},
+			{
+				"command": "devboxExplorer.showRepository",
+				"key": "ctrl+e",
+				"when": "!terminalFocus && devboxExplorer.hasRepo"
+			},
+			{
+				"command": "devboxExplorer.revealFile",
+				"key": "ctrl+i",
+				"when": "!terminalFocus && devboxExplorer.hasRepo"
+			}
+		]
+	},
+	"scripts": {
+		"build": "node scripts/build.mjs",
+		"watch": "node scripts/build.mjs --watch",
+		"check": "tsc --noEmit",
+		"test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/**/*.test.ts\"",
+		"package": "cp ../LICENSE . && vsce package --no-dependencies --allow-star-activation --out dist/devbox-explorer.vsix",
+		"vscode:prepublish": "npm run check && npm run build"
+	},
+	"devDependencies": {
+		"@types/node": "22.20.7",
+		"@types/vscode": "1.146.0",
+		"@vscode/codicons": "0.0.46-24",
+		"@vscode/vsce": "4.1.1",
+		"esbuild": "0.28.2",
+		"typescript": "7.0.2"
+	}
+}
