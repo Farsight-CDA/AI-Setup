@@ -138,16 +138,6 @@ class Gatepane:
     def log(self) -> str:
         return self.log_path.read_text()
 
-    def metrics(self) -> dict[str, int]:
-        """What Prometheus gets, by name and labels."""
-        c = http.client.HTTPConnection("127.0.0.1", self.metrics_port, timeout=30)
-        try:
-            c.request("GET", "/metrics")
-            text = c.getresponse().read().decode()
-        finally:
-            c.close()
-        return {series: int(value) for series, value in (line.rsplit(" ", 1) for line in text.splitlines() if not line.startswith("#"))}
-
     # The port for the AI's programs
 
     def tls_context(self) -> ssl.SSLContext:

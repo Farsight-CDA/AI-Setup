@@ -7,11 +7,9 @@ them through `received`, never over the network.
 import http.server
 import json
 import pathlib
-import socket
 import ssl
 import subprocess
 import threading
-import time
 import urllib.parse
 
 HOST = "api.invoices.example"
@@ -46,8 +44,6 @@ class FakeApi:
         self.keys = keys
         self.received: list[dict] = []
         self.invoices: list[dict] = [{"id": "r1", "address": {"name": "Beispiel GmbH"}, "status": "open"}]
-        # What happens instead of an answer: "drop" hangs up after reading, "slow" waits first.
-        self.behavior = ""
         self.ca, cert, private = make_certificate(folder)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, private)
@@ -69,12 +65,6 @@ class FakeApi:
                 body = self.read_body()
                 entry = {"method": self.command, "target": self.path, "headers": self.headers.items(), "body": body}
                 api.received.append(entry)
-                if api.behavior == "drop":
-                    self.connection.shutdown(socket.SHUT_RDWR)
-                    self.close_connection = True
-                    return
-                if api.behavior == "slow":
-                    time.sleep(2)
                 self.answer(body)
 
             do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_ANY
@@ -97,17 +87,6 @@ class FakeApi:
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(data)
-
-            def send_stream(self):
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain")
-                self.send_header("Transfer-Encoding", "chunked")
-                self.end_headers()
-                for i in range(5):
-                    self.wfile.write(b"8\r\npart %02d\n\r\n" % i)
-                    self.wfile.flush()
-                    time.sleep(0.05)
-                self.wfile.write(b"0\r\n\r\n")
 
             def answer(self, body: bytes):
                 if self.headers.get("Authorization") not in [f"Bearer {key}" for key in api.keys]:
@@ -134,10 +113,6 @@ class FakeApi:
                 if parts[:2] == ["v1", "invoices"]:
                     found = [i for i in api.invoices if i["id"] == parts[2]]
                     return self.send(200, found[0]) if found else self.send(404, {"error": "no such invoice"})
-                if parts == ["v1", "stream"]:
-                    return self.send_stream()
-                if parts == ["v1", "large"]:
-                    return self.send(200, b"x" * int(query["size"]), "application/octet-stream")
                 self.send(200, {"ok": True, "size": len(body)})
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)

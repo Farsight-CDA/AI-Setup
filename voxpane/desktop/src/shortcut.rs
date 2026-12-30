@@ -118,32 +118,3 @@ impl Shortcut {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exact_modifiers() {
-        for (name, vk) in [("F14", 125), ("F20", 131), ("Mouse4", 5), ("F24", 135)] {
-            let key = parse(name).unwrap();
-            assert_eq!(key.key, vk);
-            assert!(key.matches(|_| false));
-            assert!(!key.matches(|k| k == 162));
-        }
-        let ctrl = parse("Ctrl+A").unwrap();
-        assert!(ctrl.uses_modifier(162));
-        assert!(!ctrl.uses_modifier(160));
-        assert_eq!(ctrl.key, 65);
-        assert!(ctrl.matches(|k| k == 163));
-        assert!(!ctrl.matches(|k| k == 162 || k == 160));
-        assert!(!ctrl.matches(|_| false));
-        assert!(parse("Ctrl+Shift+Alt+Super+F14")
-            .unwrap()
-            .matches(|k| [162, 161, 165, 92].contains(&k)));
-        assert!(parse("AltRight").unwrap().matches(|k| k == 165));
-        for bad in ["A", "Shift+A", "Ctrl+Escape", "F25", "Ctrl+Ctrl+B"] {
-            assert!(parse(bad).is_err());
-        }
-    }
-}

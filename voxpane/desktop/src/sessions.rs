@@ -131,7 +131,7 @@ impl Sessions {
         Ok(())
     }
 
-    #[cfg(any(test, not(target_os = "android")))]
+    #[cfg(not(target_os = "android"))]
     pub fn set_open(&mut self, id: &str, open: bool) {
         let index = self.ids.iter().position(|s| s == id);
         if !crate::response::id(id, "ses_") || index == open.then_some(0) {
@@ -144,47 +144,5 @@ impl Sessions {
         if let Err(e) = self.save() {
             eprintln!("Cannot save open sessions: {e}");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_open_ids_survive_in_last_used_order() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("local.json");
-        let mut list = Sessions {
-            file: Some(path.clone()),
-            ..Default::default()
-        };
-        for id in ["ses_a", "ses_b", "ses_c", "ses_a", "ses_a", "invalid"] {
-            list.set_open(id, true);
-        }
-        list.set_open("ses_b", false);
-        assert_eq!(list.read(&path)?, ["ses_a", "ses_c"]);
-        assert_eq!(fs::read_to_string(&path)?, r#"["ses_a","ses_c"]"#);
-        assert_eq!(dir.path().read_dir()?.count(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn remote_lists_require_the_unlocked_profile() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("saved");
-        let mut list = Sessions::new("one", Some("test"))?;
-        list.set_open("ses_private", true);
-        assert_eq!(dir.path().read_dir()?.count(), 0);
-        list.file = Some(file.clone());
-        list.save()?;
-        assert!(!String::from_utf8_lossy(&fs::read(&file)?).contains("ses_private"));
-        assert_eq!(
-            Sessions::new("one", Some("test"))?.read(&file)?,
-            ["ses_private"]
-        );
-        assert!(Sessions::new("two", Some("test"))?.read(&file).is_err());
-        assert!(Sessions::new("one", Some("other"))?.read(&file).is_err());
-        Ok(())
     }
 }

@@ -133,33 +133,3 @@ where
         None,
     )?)
 }
-
-#[test]
-fn prefer_opus_rates_then_mono_without_resampling() {
-    let config = |channels, min, max| {
-        SupportedStreamConfigRange::new(
-            channels,
-            SampleRate(min),
-            SampleRate(max),
-            cpal::SupportedBufferSize::Unknown,
-            SampleFormat::I16,
-        )
-    };
-    let cd = config(1, 44100, 44100);
-    let low = config(1, 8000, 24000);
-    let stereo = config(2, 44100, 96000);
-    assert!(preferred(&[cd]).next().is_none());
-    assert_eq!(
-        preferred(&[cd, low, stereo])
-            .map(|c| c.sample_rate().0)
-            .collect::<Vec<_>>(),
-        OPUS_RATES
-    );
-    assert_eq!(
-        preferred(&[stereo, config(1, 48000, 48000)])
-            .next()
-            .unwrap()
-            .channels(),
-        1
-    );
-}

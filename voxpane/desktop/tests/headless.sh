@@ -3,11 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --locked --features integration-test "$@"
 out=$(mktemp -d)
-echo "Screenshots: $out"
 cp tests/headless.py "$out"
 version=$(jq -r .version ../../version.json)
 strip -o "$out/voxpane" target/debug/voxpane
-node --input-type=module -e 'import {samplePdf} from "./tests/pdf.mjs"; process.stdout.write(samplePdf())' > "$out/sample.pdf"
 cd "$out"
 user=()
 if [[ $(id -u) == 0 ]]; then

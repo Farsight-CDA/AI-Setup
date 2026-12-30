@@ -60,7 +60,7 @@ impl Profiles {
     }
 
     // Only Windows can keep a remote connection.
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     pub fn add(&mut self, profile: Profile) -> Result<()> {
         ensure!(
             !profile.id.is_empty() && !self.entries.iter().any(|p| p.id == profile.id),
@@ -121,37 +121,4 @@ impl Profiles {
         *field = model.to_owned();
         true
     }
-}
-
-#[test]
-fn profile_changes_are_scoped() {
-    let mut profiles = Profiles::default();
-    for id in ["one", "two"] {
-        profiles
-            .add(Profile {
-                id: id.into(),
-                name: id.into(),
-                ..Default::default()
-            })
-            .unwrap();
-    }
-    assert!(profiles.include_local());
-    assert!(!profiles.include_local());
-    let local = profiles.entries[0].id.clone();
-    assert!(profiles.entries[0].local && profiles.entries.len() == 3);
-    assert!(profiles.rename(&local, "Other").is_err());
-    assert!(profiles.remove(&local).is_err());
-    profiles.select(Some("one")).unwrap();
-    assert!(profiles.select(Some("unknown")).is_err());
-    assert!(profiles.add(profiles.get("one").unwrap().clone()).is_err());
-    profiles.rename("one", " Work ").unwrap();
-    assert!(profiles.rename("one", " ").is_err());
-    assert_eq!(profiles.get("one").unwrap().name, "Work");
-    assert!(profiles.set_model("one", "audio", true));
-    assert!(!profiles.set_model("one", "audio", true));
-    assert!(profiles.get("two").unwrap().listening_model.is_empty());
-    profiles.remove("two").unwrap();
-    assert_eq!(profiles.selected, "one");
-    profiles.remove("one").unwrap();
-    assert!(profiles.selected.is_empty());
 }

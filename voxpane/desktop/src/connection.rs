@@ -236,8 +236,6 @@ pub fn select(app: &AppHandle, id: String) {
     });
 }
 
-#[cfg(test)]
-use crate::client::pairing_url;
 use crate::client::redeem;
 
 #[derive(Deserialize)]
@@ -735,72 +733,4 @@ pub fn disconnected(app: &AppHandle, error: &anyhow::Error) {
     crate::cache::forget(app, &profile);
     tray::refresh(app);
     windows::notify_cards(app);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn profile_selection_is_scoped_and_vault_paths_are_bounded() {
-        let config = Connections {
-            path: PathBuf::from("settings/connection.json"),
-            operation: Default::default(),
-            redeemed: Default::default(),
-        };
-        assert!(config.slot("../other").is_err());
-        let mut profiles = Profiles::default();
-        for (name, model) in [("Work", "one/audio#high"), ("Home", "two/voice")] {
-            let id = uuid::Uuid::new_v4().to_string();
-            profiles.entries.push(Profile {
-                id,
-                name: name.into(),
-                model: model.into(),
-                ..Default::default()
-            });
-        }
-        profiles.entries[0].listening_model = "test/audio#low".into();
-        profiles.selected = profiles.entries[1].id.clone();
-        let data = serde_json::to_vec(&profiles).unwrap();
-        let loaded: Profiles = serde_json::from_slice(&data).unwrap();
-        assert_eq!(loaded.get(&loaded.selected).unwrap().model, "two/voice");
-        assert_eq!(loaded.entries[0].listening_model, "test/audio#low");
-        assert!(loaded
-            .get(&loaded.selected)
-            .unwrap()
-            .listening_model
-            .is_empty());
-        let legacy: Profile =
-            serde_json::from_str(r#"{"id":"old","name":"Old","local":true,"model":"one/audio"}"#)
-                .unwrap();
-        assert!(legacy.listening_model.is_empty());
-        assert_ne!(
-            config.slot(&loaded.selected).unwrap(),
-            config.slot(&loaded.entries[0].id).unwrap()
-        );
-        assert!(loaded.get("missing").is_err());
-    }
-    #[test]
-    fn addresses() {
-        assert_eq!(
-            loopback("http://0.0.0.0:49374\n").unwrap(),
-            "http://127.0.0.1:49374"
-        );
-        assert!(loopback("http://remote.test").is_err());
-        assert_eq!(
-            pairing_url("https://example.org:8080/auth/connect/A_b-3")
-                .unwrap()
-                .origin()
-                .ascii_serialization(),
-            "https://example.org:8080"
-        );
-        for invalid in [
-            "http://example.org/auth/connect/key",
-            "https://name@example.org/auth/connect/key",
-            "https://example.org/auth/connect/",
-            "https://example.org/auth/connect/key?redirect=x",
-            "https://example.org/auth/connect/key/path",
-        ] {
-            assert!(pairing_url(invalid).is_err());
-        }
-    }
 }

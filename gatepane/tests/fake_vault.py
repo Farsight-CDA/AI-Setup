@@ -41,9 +41,6 @@ class FakeVault:
         folder.mkdir()
         self.folder = folder
         self.items: list[dict] = []
-        # What happens instead of an answer: "gone" hangs up, "refused" accepts no login anymore.
-        self.behavior = ""
-        self.calls: list[str] = []
         self.token = "first"
         master = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), EMAIL.lower().encode(), ROUNDS)
         self.proof = b64(hashlib.pbkdf2_hmac("sha256", master, PASSWORD.encode(), 1))
@@ -71,24 +68,18 @@ class FakeVault:
                 self.wfile.write(data)
 
             def do_GET(self):
-                vault.calls.append(self.path)
-                if vault.behavior == "gone":
-                    return
-                if vault.behavior == "refused" or self.headers["Authorization"] != f"Bearer {vault.token}":
+                if self.headers["Authorization"] != f"Bearer {vault.token}":
                     return self.answer(401, {"error": "invalid_token"})
                 if self.path == "/api/accounts/revision-date":
                     return self.answer(200, zlib.crc32(json.dumps(vault.items).encode()))
                 self.answer(200, {"profile": vault.profile, "ciphers": [vault.sealed(item) for item in vault.items]})
 
             def do_POST(self):
-                vault.calls.append(self.path)
                 body = self.rfile.read(int(self.headers["Content-Length"])).decode()
-                if vault.behavior == "gone":
-                    return
                 if self.path == "/identity/accounts/prelogin":
                     return self.answer(200, {"kdf": 0, "kdfIterations": ROUNDS})
                 form = {name: values[0] for name, values in urllib.parse.parse_qs(body).items()}
-                if vault.behavior == "refused" or (form["username"], form["password"]) != (EMAIL.lower(), vault.proof):
+                if (form["username"], form["password"]) != (EMAIL.lower(), vault.proof):
                     return self.answer(400, {"error": "invalid_grant"})
                 self.answer(200, {"access_token": vault.token, "expires_in": 7200})
 

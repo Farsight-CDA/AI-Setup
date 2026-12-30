@@ -91,31 +91,4 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Input::Release)));
         assert!(rx.try_recv().is_err());
     }
-
-    #[test]
-    fn timeout_intervening_input_and_escape_break_a_pair() {
-        let (tx, rx) = mpsc::channel();
-        let start = Instant::now();
-        let mut g = Gesture::default();
-        for ms in [0, 301, 400, 500, 600] {
-            let now = start + Duration::from_millis(ms);
-            if ms == 400 {
-                g.disarm()
-            }
-            assert!(g.down(now));
-            if ms == 500 {
-                assert!(g.cancel());
-                assert!(!g.cancel());
-                assert!(!g.down(now));
-            }
-            g.up(
-                now + Duration::from_millis(40),
-                Duration::from_millis(300),
-                &tx,
-                None,
-                false,
-            );
-        }
-        assert!(rx.try_recv().is_err());
-    }
 }

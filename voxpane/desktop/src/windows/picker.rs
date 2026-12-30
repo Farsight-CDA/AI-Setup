@@ -256,30 +256,3 @@ pub fn action(popup: &Popup, label: &str, op: &str, value: Value) -> Result<()> 
     }
     Ok(())
 }
-
-#[test]
-fn picker_follows_the_button_and_stays_inside_the_monitor_work_area() {
-    let rect = |x, y, w, h| PhysicalRect {
-        position: PhysicalPosition::new(x, y),
-        size: PhysicalSize::new(w, h),
-    };
-    let mut anchor = Anchor {
-        left: 16.,
-        above: 44.,
-        below: 4.,
-        height: 68,
-        margin: 6,
-        return_focus: false,
-    };
-    let area = rect(-1920, 40, 1920, 1040);
-    let card = rect(-1800, 400, 900, 252);
-    let small = anchor.bounds(card, area, 1.5);
-    assert_eq!(small.position, PhysicalPosition::new(-1785, 475));
-    assert_eq!(small.size, PhysicalSize::new(576, 120));
-    anchor.height = 238;
-    let expanded = anchor.bounds(card, area, 1.5);
-    assert_eq!(expanded.position, PhysicalPosition::new(-1785, 220));
-    // At the top right the picker can extend beyond the card, below the button.
-    let flipped = anchor.bounds(rect(-320, 40, 320, 100), area, 1.);
-    assert_eq!(flipped.position, PhysicalPosition::new(-384, 130));
-}

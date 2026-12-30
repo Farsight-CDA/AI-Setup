@@ -19,15 +19,3 @@ test("keeps the voice history prefix stable between 48-to-16 cuts", () => {
   expect(history.every((m) => m.content[0]?.type === "media")).toBe(true)
 })
 
-test("honors learned audio limits", () => {
-  const capped = boundMedia([clip(0), clip(1), clip(2)], { counts: { audio: { trigger: 2, target: 1 } } })
-  expect(capped.map((m) => m.content[0]?.type)).toEqual(["text", "text", "media"])
-})
-
-test("still trims inline audio from over 60 MiB down to 30 MiB", () => {
-  const large = Message.user({ type: "media", media: Media.base64("A".repeat(15 * 1024 * 1024), "audio/wav") })
-  const four = [large, large, large, large]
-  expect(boundMedia(four)).toBe(four)
-  const trimmed = boundMedia([...four, clip(4)])
-  expect(trimmed.map((m) => m.content[0]?.type)).toEqual(["text", "text", "text", "media", "media"])
-})

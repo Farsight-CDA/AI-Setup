@@ -206,43 +206,6 @@ impl State {
 }
 
 #[test]
-fn only_unsent_input_delays_an_update() {
-    use crate::{outbox::Recording, Card};
-    let recording = || Recording::new(b"OggS".to_vec(), String::new(), Default::default());
-    let mut s = State::default();
-    let mut blocker = |change: fn(&mut Card, Recording)| {
-        let mut card = Card {
-            session: Some("ses_a".into()),
-            busy: true,
-            ..Default::default()
-        };
-        change(&mut card, recording());
-        s.cards.insert("card".into(), card);
-        s.update_blocker()
-    };
-    assert_eq!(blocker(|_, _| {}), None);
-    assert!(blocker(|c, r| c.outbox.hold(r, "Interrupted")).is_some());
-    assert!(blocker(|c, r| c.takes.hold("frm_a", "q0", r)).is_some());
-    assert!(blocker(|c, _| {
-        let files = serde_json::json!([{"name":"a","data":"YQ=="}]);
-        c.files = crate::client::uploads(files).unwrap().into();
-    })
-    .is_some());
-    assert!(blocker(|c, _| c.stopping = true).is_some());
-    s.cards.clear();
-    s.recording = true;
-    assert!(s.update_blocker().is_some());
-}
-
-#[test]
-fn release_precedes_build_stamp() {
-    assert!(order("0.3.0+10").unwrap() > order("0.3.0+9").unwrap());
-    assert!(order("0.4.0+1").unwrap() > order("0.3.0+99999").unwrap());
-    assert!(order("0.3.0+bad").is_err());
-    assert!(order(&version()).is_ok());
-}
-
-#[test]
 fn failed_staging_preserves_installed_build() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

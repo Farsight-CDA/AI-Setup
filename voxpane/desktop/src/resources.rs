@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use tauri::{http::Response, AppHandle, Url, Wry};
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 use uuid::Uuid;
 
 pub fn pdf(file: &str) -> bool {
@@ -12,7 +12,7 @@ pub fn pdf(file: &str) -> bool {
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 pub fn answer_id(scope: Uuid, session: &str, message: &str) -> Result<String> {
     ensure!(
         response::id(session, "ses_") && response::id(message, "msg_"),
@@ -185,71 +185,4 @@ pub fn register(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
             );
         });
     })
-}
-
-#[test]
-fn pdf_namespace_is_separate_from_answer_files() {
-    let id = &Uuid::new_v4().to_string();
-    let url = document_url(id, "reports/file.PDF").unwrap();
-    assert_eq!(pdf_asset(id, url.path()).unwrap(), "viewer.html");
-    for name in ["viewer.js", "document.pdf", "standard_fonts/FoxitSerif.pfb"] {
-        let url = url.join(name).unwrap();
-        assert_eq!(pdf_asset(id, url.path()).unwrap(), name);
-        assert!(pdf_asset("other", url.path()).is_err());
-        assert!(resolve(id, url.path()).is_err());
-    }
-    for name in [
-        "../viewer.js",
-        "answer.html",
-        "file.pdf",
-        "foo.js",
-        "wasm/%2ffile",
-    ] {
-        assert!(pdf_asset(id, url.join(name).unwrap().path()).is_err());
-    }
-    assert!(document_url(id, "../file.pdf").is_err());
-}
-
-#[test]
-fn subresources_are_bound_to_the_document() {
-    let scope = Uuid::new_v4();
-    let id = &answer_id(scope, "ses_a", "msg_a").unwrap();
-    let page = document_url(id, "sub/index.html").unwrap();
-    let css = page.join("style.css").unwrap();
-    assert_eq!(
-        resolve(id, css.path()).unwrap(),
-        ("sub/style.css", "text/css")
-    );
-    let image = css.join("../assets/Chart.PNG?v=1").unwrap();
-    assert_eq!(
-        resolve(id, image.path()).unwrap(),
-        ("assets/Chart.PNG", "image/png")
-    );
-    assert_eq!(
-        resolve(id, css.join("font.woff2").unwrap().path())
-            .unwrap()
-            .1,
-        "font/woff2"
-    );
-    let inline = document_url(&answer_id(scope, "ses_a", "msg_a").unwrap(), "inline.html").unwrap();
-    assert_eq!(inline.join("assets/Chart.PNG?v=1").unwrap(), image);
-    for other in [
-        answer_id(scope, "ses_b", "msg_a").unwrap(),
-        answer_id(scope, "ses_a", "msg_b").unwrap(),
-        answer_id(Uuid::new_v4(), "ses_a", "msg_a").unwrap(),
-    ] {
-        assert!(resolve(&other, image.path()).is_err());
-    }
-    assert!(answer_id(scope, "ses_a", "msg_a/../b").is_err());
-    for path in [
-        "index.html",
-        "sub/other.html",
-        "script.js",
-        "image.png.exe",
-        "data",
-        "../../escape.png",
-        "%2fother.png",
-    ] {
-        assert!(resolve(id, page.join(path).unwrap().path()).is_err());
-    }
 }

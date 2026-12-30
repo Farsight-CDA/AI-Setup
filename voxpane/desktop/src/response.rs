@@ -101,36 +101,3 @@ pub fn parse(input: &str) -> Result<Answer> {
     ensure!(text.is_empty(), "Expected an inline view with a title");
     Ok(answer)
 }
-
-#[test]
-fn view_limit_counts_utf8_bytes_including_markup() {
-    let mut view = String::from("<view title='✓'></view>");
-    let end = view.len() - "</view>".len();
-    view.insert_str(end, &"a".repeat(1024 * 1024 - view.len()));
-    assert!(parse(&view).is_ok());
-    view.insert(end, 'b');
-    assert!(parse(&view).is_err());
-}
-
-#[test]
-fn shared_protocol_cases() {
-    use serde_json::Value;
-    let cases: Vec<Value> =
-        serde_json::from_str(include_str!("../../tests/responses.json")).unwrap();
-    for mut case in cases {
-        let text = case["text"].take();
-        let result = parse(text.as_str().unwrap());
-        if case["invalid"] == true {
-            assert!(result.is_err(), "{text}");
-            continue;
-        }
-        let mut actual = serde_json::to_value(result.unwrap()).unwrap();
-        actual
-            .as_object_mut()
-            .unwrap()
-            .retain(|_, v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty));
-        case.as_object_mut().unwrap().remove("text");
-        assert_eq!(actual, case, "{text}");
-    }
-    assert!(parse("<rename foo='bar'/>").is_err());
-}

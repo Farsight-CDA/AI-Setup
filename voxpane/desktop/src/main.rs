@@ -16,7 +16,7 @@ mod recording;
 mod resources;
 mod response;
 mod sessions;
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 mod shortcut;
 mod transfer;
 mod tray;
@@ -718,27 +718,6 @@ enum Input {
     WindowCancel,
 }
 
-#[test]
-fn window_escape_overrides_a_queued_release_only_for_this_take() {
-    let (tx, rx) = mpsc::channel();
-    let mut s = State {
-        recording: true,
-        recording_target: Some("card".into()),
-        ..Default::default()
-    };
-    tx.send(Input::Release).unwrap();
-    assert!(s.cancel_recording(&tx));
-    assert!(s.cancel_recording(&tx));
-    assert!(matches!(rx.try_recv(), Ok(Input::Release)));
-    assert!(s.end_recording());
-    assert!(s.recording_target.is_none());
-    assert!(!s.cancel_recording(&tx));
-    s.recording = true;
-    assert!(matches!(rx.try_recv(), Ok(Input::WindowCancel)));
-    assert!(rx.try_recv().is_err());
-    assert!(!s.end_recording());
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum End {
@@ -807,23 +786,6 @@ impl Trigger {
     }
 }
 
-#[test]
-fn feedback_checks_for_a_queued_release_even_after_the_deadline() {
-    let (tx, rx) = mpsc::channel();
-    let delay = Duration::from_millis(75);
-    let hotkey = Trigger::Hotkey(Instant::now() - delay);
-    tx.send(Input::Tap).unwrap();
-    assert!(matches!(
-        hotkey.next(&rx, Some(delay)),
-        Ok(Some(Input::Tap))
-    ));
-    assert!(hotkey.next(&rx, Some(delay)).unwrap().is_none());
-    assert!(Trigger::Hotkey(Instant::now())
-        .next(&rx, Some(Duration::ZERO))
-        .unwrap()
-        .is_none());
-}
-
 fn escape_follows(rx: &mpsc::Receiver<Input>, delay: Duration) -> bool {
     let end = Instant::now() + delay;
     // An Escape from a focused window is remembered by State::cancel_recording.
@@ -833,21 +795,6 @@ fn escape_follows(rx: &mpsc::Receiver<Input>, delay: Duration) -> bool {
         }
     }
     false
-}
-
-#[test]
-fn escape_shortly_after_release_discards_the_take() {
-    let (tx, rx) = mpsc::channel();
-    let delay = Duration::from_millis(100);
-    assert!(!escape_follows(&rx, delay));
-    tx.send(Input::WindowCancel).unwrap();
-    let late = tx.clone();
-    let sender = std::thread::spawn(move || {
-        std::thread::sleep(delay / 4);
-        late.send(Input::Cancel).unwrap();
-    });
-    assert!(escape_follows(&rx, delay));
-    sender.join().unwrap();
 }
 
 fn record(

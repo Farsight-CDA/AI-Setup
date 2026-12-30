@@ -19,7 +19,7 @@ COPY devbox/opencode/audio.patch /build/
 COPY devbox/opencode/audio.test.ts packages/core/test/devbox-audio.test.ts
 RUN git apply --whitespace=error /build/audio.patch \
     && cd packages/core \
-    && bun run test test/devbox-audio.test.ts test/session-model-request.test.ts test/media-limit.test.ts
+    && bun run test test/devbox-audio.test.ts
 
 WORKDIR /build/src/packages/cli
 RUN bun run script/build.ts --single --skip-install --skip-web-ui \

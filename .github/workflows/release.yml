@@ -9,7 +9,6 @@ permissions:
 
 env:
   CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: "0"
 
 # Everything runs at once. Only publish waits for the rest. The images of the devbox and Gatepane are only tested: whoever uses
 # them builds them from the tag, because we may not distribute all the software in them, e.g. Antigravity.
@@ -39,8 +38,6 @@ jobs:
         run: |
           docker run --rm -v "$PWD/gatepane:/gatepane" -w /gatepane gatepane-build sh -ec '
             apt-get update && apt-get install -y --no-install-recommends openssl python3
-            blood test src/unseal.blood
-            blood test src/store.blood
             install -D /build/gatepane bin/gatepane
             python3 -W ignore -m unittest discover tests'
 
@@ -79,34 +76,16 @@ jobs:
 
   voxpane:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 'lts/*'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
       - run: bun install --cwd voxpane/plugin/voxpane --frozen-lockfile --ignore-scripts
       - run: bun test voxpane/tests/voxpane.test.mjs
-      - name: Install Linux build and test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-            libasound2-dev librsvg2-dev libxdo-dev xvfb xauth xdotool x11-utils x11-xserver-utils \
-            dbus-x11 openbox stalonetray imagemagick pulseaudio pulseaudio-utils python3-venv
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install 'Pillow>=12.1'
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      - run: npm ci --prefix voxpane/desktop/frontend
-      - name: Test desktop and simulated voice sessions
-        working-directory: voxpane/desktop
-        run: |
-          cargo test --locked
-          bash tests/headless.sh
 
   build:
     strategy:

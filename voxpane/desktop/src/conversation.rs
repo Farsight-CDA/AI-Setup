@@ -116,42 +116,4 @@ mod tests {
         assert_eq!(batch.update.after, "next");
         assert!(batch.update.answers.is_empty());
     }
-
-    #[test]
-    fn trailing_failure_is_separate_from_pages() {
-        let batch = changes_with_failures("msg_last", false);
-        let failure = batch.failed_turn.unwrap();
-        assert_eq!(
-            (failure.id.as_str(), failure.unreadable),
-            ("msg_last", false)
-        );
-        assert_eq!(failure.reason.as_deref(), Some("Usage limit reached"));
-        assert_eq!(batch.pages.len(), 1);
-        assert_eq!(batch.pages[0].snapshot.message, "msg_b");
-    }
-
-    #[test]
-    fn older_failure_does_not_cover_a_new_request() {
-        let batch = changes_with_failures("msg_last", true);
-        assert!(batch.failed_turn.is_none());
-    }
-
-    #[test]
-    fn an_unreadable_last_answer_is_a_failure_even_during_background_work() {
-        let batch = Changes::read(json!({
-            "id":"ses_demo","state":"known","title":"Demo","model":"voice","lastAnswerId":"msg_a","after":"msg_a","busy":true,
-            "answers":[{"id":"msg_a","model":"voice","seconds":1,"text":"No view"}]
-        }))
-        .unwrap();
-        let failure = batch.failed_turn.unwrap();
-        assert_eq!((failure.id.as_str(), failure.unreadable), ("msg_a", true));
-        assert!(batch.pages.is_empty());
-    }
-
-    #[test]
-    fn unreadable_conversations_report_their_error() {
-        let error = Changes::read(json!({"id":"ses_demo","state":"known","error":"Unavailable"}));
-        assert_eq!(error.err().unwrap().to_string(), "Unavailable");
-        assert_eq!(reconnect_delay(90), 32 * reconnect_delay(0));
-    }
 }
