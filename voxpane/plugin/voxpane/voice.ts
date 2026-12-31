@@ -31,7 +31,6 @@ size: small (default), large (tables, diagrams), full (entire work area).
 Theme: Dark.
 Files: Working directory published per answer. Use relative paths and ASCII filenames. Link additional HTML pages as needed.
 HTML: Prefer Tailwind CSS v4 utilities for styling. Inline CSS, SVG and HTTP(S) links supported. No scripts.
-Audio: Use <audio controls src="clip.mp3"></audio> with a relative file path. Files above 32 MiB need a download link.
 PDF links open in the built-in viewer. A view containing only a PDF link displays the PDF directly.`
 
 const scratch = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "opencode/scratch")

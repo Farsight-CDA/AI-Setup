@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --locked --features integration-test "$@"
 out=$(mktemp -d)
-cp tests/headless.py "$out"
+cp tests/headless.py tests/colors.webm "$out"
 version=$(jq -r .version ../../version.json)
 strip -o "$out/voxpane" target/debug/voxpane
 cd "$out"

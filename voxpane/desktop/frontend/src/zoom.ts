@@ -2,7 +2,7 @@ const MAX = 5
 const MIN = .5
 const STEP = .15
 const DOUBLE_TAP = 2.5
-const controls = "a,area,audio,button,input,label,select,summary,textarea,[contenteditable],[role=link],[role=slider]"
+const controls = "a,area,audio,video,button,input,label,select,summary,textarea,[contenteditable],[role=link],[role=slider]"
 
 // The desktop zooms with Ctrl and the wheel or a key. Every step is as large as one notch
 // of the wheel. A touchpad sends a pinch as many small ones, and 0 returns to normal size.

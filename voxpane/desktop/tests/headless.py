@@ -1,4 +1,4 @@
-"""Connects the real app, records a question, plays audio in its answer, follows up and installs an update. Run through headless.sh."""
+"""Connects the real app, records two questions, plays audio and video, and installs an update. Run through headless.sh."""
 import gzip
 import hashlib
 import json
@@ -89,14 +89,17 @@ class API(BaseHTTPRequestHandler):
             assert data["sessionId"] == session
             ogg = b"".join(parts[h] for h in data["ogg"])
             assert ogg.startswith(b"OggS") and b"OpusHead" in ogg
-            files, player = [], ""
+            clip = Path("colors.webm").read_bytes() if turns else ogg
+            name = "colors.webm" if turns else "clip.ogg"
+            digest = hashlib.sha256(clip).hexdigest()
+            clips[digest] = clip
+            files = [dict(path=name, hash=digest, size=len(clip))]
             if not turns:
                 # Echo the recording back as an ordinary answer file. Only actual playback changes the marker.
-                digest = hashlib.sha256(ogg).hexdigest()
-                clips[digest] = ogg
-                files.append(dict(path="clip.ogg", hash=digest, size=len(ogg)))
                 player = (f'<style>audio:playing+div{{background:rgb{PLAYING}!important}}</style>'
                           '<audio controls loop src="clip.ogg"></audio>')
+            else:
+                player = '<video controls loop width="320"><source src="colors.webm" type="video/webm"></video>'
             turns.append((f'<view title="Demo">{player}<div style="background:rgb{BLUE if turns else GREEN};height:90px"></div></view>', files))
             self.reply(output={"messageId": data["id"], "attachments": []})
         elif op == "voice_update":
@@ -188,7 +191,16 @@ try:
     run("xdotool", "click", "1")
     shows(GREEN)
     record()
-    shows(BLUE)
+    eventually(lambda: calls.count("clip") == 2)
+    x, y = shows(BLUE)
+    run("xdotool", "mousemove", str(x + 160), str(y - 96), "click", "1")
+    # The VP8 test clip switches from blue to red after 600 ms.
+    def red_frame():
+        run("import", "-window", "root", str(home / "screen.png"))
+        with Image.open(home / "screen.png") as screen:
+            r, g, b = screen.convert("RGB").getpixel((x + 60, y - 120))
+            return r > 200 and g < 40 and b < 40
+    eventually(red_frame)
     assert (calls.count("create_session"), calls.count("voice_send")) == (1, 2), calls
     launch(2)
     print("PASS")

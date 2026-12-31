@@ -1,6 +1,6 @@
 import { scrollToHash } from "./anchor"
 import { answerDocument } from "./answer"
-import { audioPlayers } from "./audio"
+import { mediaPlayers } from "./media"
 import { directPdf, documentTitle, isPdf, pageTitle } from "./document"
 import { swipe } from "./swipe"
 import { attachments, type Upload as Attachment } from "./attachments"
@@ -1154,7 +1154,7 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
   frame.onload = () => {
     const doc = frame.contentDocument
     if (!doc || version !== generation) return
-    audioPlayers(doc, base)
+    mediaPlayers(doc, base)
     zoom = zoomable(doc)
     swipe(doc, zoom, delta => { if (version === generation) turn(delta) })
     if (hash) scrollToHash(doc, hash)
