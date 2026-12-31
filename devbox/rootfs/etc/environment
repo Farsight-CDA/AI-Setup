@@ -13,3 +13,5 @@ DISABLE_AUTOUPDATER="1"
 AGY_CLI_DISABLE_AUTO_UPDATE="true"
 # Keep Claude Code's personal, synced and project skills out of OpenCode.
 OPENCODE_DISABLE_CLAUDE_CODE_SKILLS="1"
+# Disable Claude Code's nonessential traffic, including telemetry and error reports.
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1"
