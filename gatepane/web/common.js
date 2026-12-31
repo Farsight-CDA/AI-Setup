@@ -43,7 +43,7 @@ export async function call(path, options) {
   return data;
 }
 
-// Sends a change. If Gatepane wants a security key for it, the person touches theirs, and it's sent again with the signature.
+// Sends a change. If an approval needs a security key, the person touches theirs, and it's sent again with the signature.
 // `what` is what they see meanwhile.
 export async function send(method, path, body, what = "") {
   const options = { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -106,7 +106,7 @@ export async function keyRows(base, reload) {
     try { await change(); await reload(); } catch (error) { problem.textContent = error.message; button.disabled = false; }
   };
   const row = (key) => {
-    const remove = el("button", { class: "button small", onclick: () => run(remove, () => send("DELETE", `${base}/keys/${key.id}`, {}, `Remove ${key.name}`)) }, "Remove");
+    const remove = el("button", { class: "button small", onclick: () => run(remove, () => send("DELETE", `${base}/keys/${key.id}`, {})) }, "Remove");
     return el("div", { class: "row" }, icon("key"), el("div", {}, visible(key.name), el("small", {}, `Added ${time(key.added)}`)), keys.length > 1 ? remove : "");
   };
   const name = el("input", { type: "text", maxlength: "40", placeholder: "Name, e.g. Backup", "aria-label": "Name of the new key", required: true });
@@ -114,9 +114,9 @@ export async function keyRows(base, reload) {
   const form = el("form", { class: "row", onsubmit: (event) => {
     event.preventDefault();
     run(add, async () => {
-      const start = await send("POST", `${base}/keys/start`, {}, "First one that you already use here");
+      const start = await send("POST", `${base}/keys/start`, {});
       const { create } = await import("/key.js");
-      const made = await touch("Now the new one", () => create(start));
+      const made = await touch("The new one. It asks for its PIN first.", () => create(start));
       await send("POST", `${base}/keys`, { name: name.value, ...made });
     });
   } }, name, add);

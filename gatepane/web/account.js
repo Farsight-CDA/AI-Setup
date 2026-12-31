@@ -30,7 +30,7 @@ function connector(name, hint, warning, make) {
 const connectors = () => [
   el("h2", {}, "Connect an app"),
   ...connector("Voxpane", "Logs in without a YubiKey on that device.", "Whoever has it can use your devbox and approve requests.", async () => {
-    const { link, expires_in } = await send("POST", "/api/app", {}, "Connect Voxpane");
+    const { link, expires_in } = await send("POST", "/api/app", {});
     return { content: link, link, expires_in };
   }),
   ...connector("the OpenCode app", "Connects a phone or computer with your devbox.", "Whoever has it can use your devbox.", async () => {

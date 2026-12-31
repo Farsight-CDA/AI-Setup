@@ -167,8 +167,6 @@ class Login(Case):
 
     def test_keys_and_links(self):
         first, second = self.gate.keys["bob"], FakeKey(self.folder, self.gate.url)
-        # A stolen login isn't enough for another key.
-        self.assertEqual(self.gate.person("POST", "/api/keys/start", {}, who="bob", confirm=False).error, "confirmation_needed")
         challenge = self.gate.person("POST", "/api/keys/start", {}, who="bob").json["challenge"]
         body = {"name": "Backup", **second.create(challenge)}
         self.assertEqual(self.gate.person("POST", "/api/keys", body, who="alice").status, 400)
@@ -180,7 +178,6 @@ class Login(Case):
         self.assertEqual(self.gate.person("DELETE", f"/api/keys/{first.id}", {}, who="bob").status, 400, "the last key can't go")
 
         # A new link ends everything from before, works once and survives a restart.
-        self.assertEqual(self.gate.person("POST", "/api/manage/people/bob/link", {}, who="management", confirm=False).error, "confirmation_needed")
         old = self.gate.admin("POST", "/people/bob/link", {}).json["url"]
         self.assertEqual(self.gate.login(first).status, 400)
         self.assertEqual(self.gate.person("GET", "/api/me", who="bob").status, 401)
@@ -209,7 +206,6 @@ class Login(Case):
             self.assertEqual(url, f"{self.gate.url}/app")
             return code
         use = lambda code: self.gate.post("/api/login/code", {"code": code})
-        self.refused(self.gate.person("POST", "/api/app", {}, confirm=False), 403, "confirmation_needed")
         self.assertEqual(self.gate.admin("POST", "/app", {}).status, 404)
         first = code()
         login = use(first)
@@ -349,7 +345,7 @@ class Approval(Case):
         one, two = upload("one.pdf"), upload("two.pdf")
         self.assertTrue(self.gate.person("GET", f"/api/requests/{one}").json["strict"])
         needed = self.gate.person("POST", f"/api/requests/{one}/approve", {}, confirm=False)
-        self.assertEqual((needed.error, needed.json["pin"], needed.json["keys"]), ("confirmation_needed", False, [self.gate.keys["alice"].id]))
+        self.assertEqual((needed.error, needed.json["keys"]), ("confirmation_needed", [self.gate.keys["alice"].id]))
         headers = {"Cookie": self.gate.logins["alice"], "Origin": self.gate.url}
 
         def send(id: str, body: dict, signed: dict):

@@ -237,14 +237,14 @@ class Gatepane:
         return self.post("/api/login", key.sign(**{"challenge": self.post("/api/login/start", {}).json["challenge"], **more}))
 
     def person(self, method: str, path: str, body: dict | None = None, who: str = "alice", confirm: bool = True) -> Answer:
-        """Somebody in the browser. If Gatepane asks for it, they touch their security key, and enter its PIN if it's needed."""
+        """Somebody in the browser. If Gatepane asks for it, they touch their security key."""
         headers = {"Cookie": self.logins[who]}
         data = None if body is None else json.dumps(body).encode()
         if method not in ("GET", "HEAD"):
             headers |= {"Origin": self.url, "Content-Type": "application/json"}
         answer = self.web(method, path, data, headers)
         if confirm and answer.error == "confirmation_needed":
-            signed = self.keys[who].sign(answer.json["challenge"], pin=answer.json["pin"])
+            signed = self.keys[who].sign(answer.json["challenge"], pin=False)
             answer = self.web(method, path, data, {**headers, "Gatepane-Confirmation": encode(json.dumps(signed).encode())})
         return answer
 

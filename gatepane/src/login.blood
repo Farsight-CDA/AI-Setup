@@ -1,10 +1,10 @@
-/// The part of the website's API for logging in, invite links, security keys and signed changes.
+/// The part of the website's API for logging in, invite links, security keys and signed approvals.
 namespace gatepane.login
 
 /// What a login gives to a browser. The prefix makes sure that no other website can set it.
 priv const COOKIE: str = "__Host-gatepane"
 priv const MANAGEMENT_COOKIE: str = "__Host-gatepane-management"
-/// Has the signature of a change, as base64url of the JSON that WebAuthn gives.
+/// Has the signature of an approval, as base64url of the JSON that WebAuthn gives.
 priv const CONFIRMATION: str = "Gatepane-Confirmation"
 
 /// Somebody who is logged in, and how.
@@ -62,8 +62,6 @@ priv struct ConfirmationNeeded {
     rp_id: str,
     /// The keys that count.
     keys: Vec<str>,
-    /// Whether the key has to ask for its PIN.
-    pin: bool,
 }
 
 @derive(std.Json)
@@ -138,12 +136,12 @@ pub fn session(shelf: std.sync.Mutex<gatepane.store.Store>, req: gatepane.wire.R
 }
 
 priv fn purpose_of(s: Session, req: gatepane.wire.Request, data: std.bytes.Bytes) -> str {
-    "change\n${s.caller.account}\n${req.method}\n${req.target}\n${std.enc.hex_32(std.crypto.sha256(data.view_of()))}"
+    "approval\n${s.caller.account}\n${req.method}\n${req.target}\n${std.enc.hex_32(std.crypto.sha256(data.view_of()))}"
 }
 
-/// Checks that a security key of this account signed exactly this change: the method, the address and the body. Otherwise,
+/// Checks that a security key of this account signed exactly this approval: the method, the address and the body. Otherwise,
 /// the answer has the challenge for it, and the browser sends the same request again with the signature.
-pub fn confirm(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: Session, req: gatepane.wire.Request, data: std.bytes.Bytes, pin: bool) -> Option<gatepane.app.Own>
+pub fn confirm(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: Session, req: gatepane.wire.Request, data: std.bytes.Bytes) -> Option<gatepane.app.Own>
     needs { std.sys.Clock, std.sys.Random }
 {
     let purpose = purpose_of(s, req, data)
@@ -152,7 +150,7 @@ pub fn confirm(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store
             let a = gatepane.passkey.read_assertion(gatepane.data.parse_json(gatepane.passkey.decode(given)?.view_of())?)?
             let .Some((account, key)) = gatepane.store.people(shelf).key(a.id) else { fail bad("This security key isn't registered here.") }
             if account != s.caller.account { fail bad("This security key belongs to somebody else.") }
-            gatepane.passkey.check(app, shelf, key.point, a, purpose, pin)?
+            gatepane.passkey.check(app, shelf, key.point, a, purpose, false)?
             return .None
         }
         let keys: Vec<str> = []
@@ -163,7 +161,6 @@ pub fn confirm(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store
             challenge: gatepane.passkey.challenge(app, purpose)?,
             rp_id: app.config.rp_id(),
             keys,
-            pin,
         }))
         out.headers.push(gatepane.app.header("Gatepane", "confirmation_needed"))
         .Some(out)
@@ -208,7 +205,7 @@ priv fn finish(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store
     open(app, shelf, account, key.id, v.get_view("app") is .Some(.Bool(true)))?
 }
 
-/// Makes a code for an app. Whoever has it can log in, so a security key has to sign that first.
+/// Makes a code for an app. Whoever has it can log in.
 priv fn make_code(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: Session) -> gatepane.app.Own needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { gatepane.data.Invalid } {
     let code = gatepane.people.new_token()?
     let hash = gatepane.people.hash_of(code)
@@ -360,18 +357,15 @@ pub fn answer_own(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.St
             return .Some(out)
         }
         if place == "app" && posting && account != gatepane.people.MANAGEMENT {
-            if confirm(app, shelf, s, req, data, true) is .Some(own) { return .Some(own.clone()) }
             return .Some(make_code(app, shelf, s)?)
         }
         if place == "keys" && reading { return .Some(list_keys(shelf, account)) }
-        // A key that's registered already has to sign this. The new one then uses the challenge that this gives.
+        // The new key uses the challenge that this gives.
         if place == "keys/start" && posting {
-            if confirm(app, shelf, s, req, data, true) is .Some(own) { return .Some(own.clone()) }
             return .Some(new_key(app, shelf, account, "key\n${s.hash}")?)
         }
         if place == "keys" && posting { return .Some(add_key(app, shelf, s, data)?) }
         if rest.len() == 2 && rest[0] == "keys" && req.method == "DELETE" {
-            if confirm(app, shelf, s, req, data, true) is .Some(own) { return .Some(own.clone()) }
             let id = rest[1].clone()
             let name = if gatepane.store.people(shelf).key(id) is .Some((_, key)) { key.name.clone() } else { "" }
             gatepane.store.change_people(shelf, app.config) { mut p => p.remove_key(account, id)? }?

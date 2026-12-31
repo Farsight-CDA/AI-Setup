@@ -23,8 +23,8 @@ async function assertion({ challenge, rp_id, keys = [], pin = true }) {
 // For the login: any key that's registered here.
 export const login = assertion;
 
-// For one change, as the value of a header.
-export const sign = async (needed) => encode(new TextEncoder().encode(JSON.stringify(await assertion(needed))));
+// For one approval, as the value of a header. A touch is enough for that.
+export const sign = async (needed) => encode(new TextEncoder().encode(JSON.stringify(await assertion({ ...needed, pin: false }))));
 
 // Creates a key that also works without a user name, and later with just a touch.
 export async function create({ challenge, rp_id, account, title, known }) {

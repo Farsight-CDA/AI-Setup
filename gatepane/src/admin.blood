@@ -219,7 +219,7 @@ priv fn put(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, 
     gatepane.app.own_json(if old is .Some(_) { 200 } else { 201 }, std.json.encode(detail(app, stored)))
 }
 
-/// Everything below `/api/manage`, with `rest` as the parts after it. A security key has to sign each change.
+/// Everything below `/api/manage`, with `rest` as the parts after it.
 pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, req: gatepane.wire.Request, rest: Vec<str>, data: std.bytes.Bytes) -> gatepane.app.Own
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Dns }
 {
@@ -240,7 +240,6 @@ pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>
         if count == 2 && what == "services" { if gatepane.store.service_named(shelf, rest[1]) is .Some(found) { return gatepane.app.own_json(200, std.json.encode(detail(app, found))) } }
         return not_found()
     }
-    if gatepane.login.confirm(app, shelf, s, req, data, true) is .Some(own) { return own.clone() }
     try {
         if count == 1 && what == "secrets" && req.method == "PUT" { return put_secrets(app, shelf, who, data)? }
         if count == 3 && what == "people" && rest[2] == "link" && req.method == "POST" { return invite(app, shelf, who, rest[1])? }

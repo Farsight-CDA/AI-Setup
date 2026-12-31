@@ -1,4 +1,4 @@
-import { call, choice, el, fail, icon, keyRows, logo, main, send, time, visible } from "/common.js";
+import { call, choice, el, fail, keyRows, logo, main, send, time, visible } from "/common.js";
 
 const CHOICES = [["allow", "Allow"], ["approval", "Tap"], ["yubikey", "YubiKey"], ["deny", "Block"]];
 const API = "/api/manage";
@@ -13,7 +13,7 @@ const rule = (name, text, small, then, problem) => el("div", { class: "row" },
 // A form whose bar only shows up once something changed.
 function settings(what, save, ...parts) {
   const status = el("p", { class: "grow bad", role: "alert" });
-  const button = el("button", { class: "button key" }, icon("key"), "Save with YubiKey");
+  const button = el("button", { class: "button go" }, "Save");
   const bar = el("div", { class: "bar", hidden: true }, status, el("button", { type: "button", class: "button plain", onclick: () => load() }, "Discard"), button);
   const form = el("form", {
     class: "wide",
@@ -53,7 +53,7 @@ function removeRow(service) {
   const problem = el("small", { class: "bad", role: "alert" });
   const remove = el("button", { type: "button", class: "button small bad", onclick: async () => {
     remove.disabled = true;
-    try { await send("DELETE", `${API}/services/${service.id}`, {}, `Remove ${service.title}`); location.href = "/manage"; } catch (error) { problem.textContent = error.message; remove.disabled = false; }
+    try { await send("DELETE", `${API}/services/${service.id}`, {}); location.href = "/manage"; } catch (error) { problem.textContent = error.message; remove.disabled = false; }
   } }, "Remove");
   return el("div", { class: "row" }, el("div", {}, `Remove ${service.title}`, el("small", {}, "The AI can't use it anymore, and waiting requests end."), problem), remove);
 }
@@ -76,7 +76,7 @@ async function loadService() {
     const actions = {};
     for (const [name, value] of data) if (name.startsWith("action:")) actions[name.slice(7)] = value;
     const body = { package: service?.package ?? kind.value, key: data.get("key"), actions };
-    await send(service ? "PUT" : "POST", service ? `${API}/services/${id}` : `${API}/services`, body, service ? `Change ${title}` : "Add a service");
+    await send(service ? "PUT" : "POST", service ? `${API}/services/${id}` : `${API}/services`, body);
     if (!service) location.href = "/manage";
   },
   back(),
@@ -95,7 +95,7 @@ async function loadSecrets() {
   document.title = "Secrets – Gatepane";
   main.replaceChildren(settings("Secrets", (data) => {
     const changed = secrets.filter((s, i) => data.get(`secret:${i}`) !== s.then).map((s) => ({ source: s.source, entry: s.entry, name: s.name, then: data.get(`secret:${secrets.indexOf(s)}`) }));
-    return changed.length ? send("PUT", `${API}/secrets`, { secrets: changed }, `Change ${changed.length === 1 ? changed[0].name : `${changed.length} secrets`}`) : null;
+    return changed.length ? send("PUT", `${API}/secrets`, { secrets: changed }) : null;
   },
   heading("Secrets", "What the AI can read itself, in every devbox. With Tap and YubiKey, whoever approves chooses for how long."),
   ...problems.map((problem) => el("p", { class: "bad" }, problem)),
@@ -115,7 +115,7 @@ async function loadPeople(link) {
     const button = el("button", { class: p.keys ? "button small" : "button go small", onclick: async () => {
       button.disabled = true;
       problem.textContent = "";
-      try { await loadPeople({ id: p.id, ...await send("POST", `${API}/people/${p.id}/link`, {}, p.keys && !own ? `Reset ${p.title}` : `Create a link for ${p.title}`) }); } catch (error) { problem.textContent = error.message; button.disabled = false; }
+      try { await loadPeople({ id: p.id, ...await send("POST", `${API}/people/${p.id}/link`, {}) }); } catch (error) { problem.textContent = error.message; button.disabled = false; }
     } }, p.keys && !own ? "Reset" : "Create link");
     const state = own ? "Somebody else who should change these settings" : p.keys ? `devbox ${p.id}, ${p.keys === 1 ? "1 key" : `${p.keys} keys`}` : `devbox ${p.id}, no key yet`;
     if (link?.id !== p.id) {

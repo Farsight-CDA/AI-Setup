@@ -267,7 +267,7 @@ priv fn approve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Stor
     if e.secret is .Some(_) && span is .None { return gatepane.app.own_error(400, "invalid_body", "The approval of a secret needs \"for\": hour or day.") }
     if !(e.state is .Waiting) { return decided_answer(.Late, e.state) }
     let level = gatepane.store.level_of(shelf, app.config, e)
-    if level is .Yubikey { if gatepane.login.confirm(app, shelf, s, req, data, false) is .Some(own) { return own.clone() } }
+    if level is .Yubikey { if gatepane.login.confirm(app, shelf, s, req, data) is .Some(own) { return own.clone() } }
     if level is .Deny { return gatepane.app.own_error(403, "denied_by_rule", "The management blocked this.") }
     let who = gatepane.login.who(s.caller)
     let keep = app.config.keep_seconds
