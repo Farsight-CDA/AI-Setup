@@ -134,6 +134,13 @@ fn resolve<'a>(id: &str, path: &'a str) -> Result<(&'a str, &'static str)> {
         "svg" => "image/svg+xml",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "weba" => "audio/webm",
         _ => anyhow::bail!("Unsupported resource"),
     };
     Ok((file, kind))
@@ -160,7 +167,7 @@ pub async fn serve(
             "Content-Security-Policy",
             "default-src 'none'; style-src 'unsafe-inline'",
         );
-    // Android srcdoc inherits the app origin. Cross-origin font loads require CORS.
+    // Android srcdoc inherits the app origin. Fonts and audio fetches require CORS.
     #[cfg(target_os = "android")]
     let builder = builder.header("Access-Control-Allow-Origin", "https://tauri.localhost");
     Ok(builder.body(data)?)

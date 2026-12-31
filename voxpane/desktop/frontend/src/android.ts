@@ -1,5 +1,6 @@
 import { scrollToHash } from "./anchor"
 import { answerDocument } from "./answer"
+import { audioPlayers } from "./audio"
 import { directPdf, documentTitle, isPdf, pageTitle } from "./document"
 import { swipe } from "./swipe"
 import { attachments, type Upload as Attachment } from "./attachments"
@@ -1129,9 +1130,9 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
   const version = ++generation
   const direct = page.source ? undefined : directPdf(page.html)
   const pdf = direct?.path ?? (isPdf(page.source) ? page.source : null)
-  let content: string
+  let base: string, content: string
   try {
-    const base = await invoke<string>("document", { index: i, source: direct?.path ?? page.source })
+    base = await invoke<string>("document", { index: i, source: direct?.path ?? page.source })
     content = pdf ? base + (direct?.hash ?? hash) : await answerDocument(page.html, base)
   } catch (e) {
     if (version === generation) status(String(e))
@@ -1153,6 +1154,7 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
   frame.onload = () => {
     const doc = frame.contentDocument
     if (!doc || version !== generation) return
+    audioPlayers(doc, base)
     zoom = zoomable(doc)
     swipe(doc, zoom, delta => { if (version === generation) turn(delta) })
     if (hash) scrollToHash(doc, hash)

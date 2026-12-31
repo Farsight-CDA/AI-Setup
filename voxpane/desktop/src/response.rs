@@ -3,8 +3,6 @@ use regex::Regex;
 use serde::Serialize;
 use std::{collections::HashMap, sync::LazyLock};
 
-const MAX_ANSWER_BYTES: usize = 1024 * 1024;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewSize {
@@ -46,10 +44,7 @@ pub fn parse(input: &str) -> Result<Answer> {
     static ATTR: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"^\s+([a-zA-Z]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')"#).unwrap());
     let mut text = input.trim();
-    ensure!(
-        !text.is_empty() && !text.contains('\0') && text.len() <= MAX_ANSWER_BYTES,
-        "Invalid answer size or content"
-    );
+    ensure!(!text.is_empty() && !text.contains('\0'), "Invalid answer");
     let mut answer = Answer::default();
     while let Some(tag) = TAG.captures(text) {
         text = &text[tag[0].len()..];

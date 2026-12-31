@@ -947,11 +947,11 @@ impl Client {
         Ok(pages)
     }
     pub async fn file(&self, snapshot: &Snapshot, path: &str) -> Result<Vec<u8>> {
-        const INLINE_LIMIT: u64 = 16 * 1024 * 1024;
+        const INLINE_LIMIT: u64 = 32 * 1024 * 1024;
         let download = self.download(snapshot, path)?;
         ensure!(
             download.size <= INLINE_LIMIT,
-            "Resource exceeds 16 MiB. Use a download link."
+            "Resource exceeds 32 MiB. Use a download link."
         );
         let mut data = Vec::with_capacity(download.size as usize);
         download

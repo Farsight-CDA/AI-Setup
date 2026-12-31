@@ -363,7 +363,7 @@ function start({ hash, y }: { hash: string; y: number }) {
   open(hash, y).catch(e => {
     console.warn(e)
     status.textContent = e.name === "PasswordException" ? "Password-protected PDF." :
-      "Cannot open this PDF. Check the file and the 16 MiB display limit."
+      "Cannot open this PDF. Check the file and the 32 MiB display limit."
   })
 }
 if (mobile) start({ hash: location.hash, y: 0 })

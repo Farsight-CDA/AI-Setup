@@ -1,10 +1,12 @@
 import { scrollToHash } from "./anchor"
+import { audioPlayers } from "./audio"
 import { action, type ContentEvent } from "./ipc"
 import { keyStep, wheelStep, zoomed } from "./zoom"
 
 // Host code only. The response CSP disallows scripts from the document.
 const send = (event: ContentEvent) => action("content", { path: location.pathname, ...event })
 const pdf = document.body.hasAttribute("data-pdf-viewer")
+if (!pdf) audioPlayers(document, location.href)
 let zoom = window.answerZoom ?? 1
 // Keep the height of the window until the PDF is open.
 const measure = () => Math.ceil(pdf ? window.pdfView?.height() ?? innerHeight
@@ -53,7 +55,7 @@ document.addEventListener(
       e.target instanceof Element &&
       ((e.target instanceof HTMLElement && e.target.isContentEditable) ||
         e.target.closest(
-          'textarea,select,input:not([type="checkbox"],[type="button"],[type="submit"],[type="reset"])',
+          'audio,textarea,select,input:not([type="checkbox"],[type="button"],[type="submit"],[type="reset"])',
         ))
     )
       return

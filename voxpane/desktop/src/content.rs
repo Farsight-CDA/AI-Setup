@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 const POLICY: &str = concat!(
     "default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline'; ",
+    "connect-src 'self'; media-src blob:; ",
     "img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'"
 );
 

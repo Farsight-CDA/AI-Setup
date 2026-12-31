@@ -12,7 +12,6 @@ import { collect } from "./uploads.ts"
 
 const marker = "[Voxpane]"
 const defaultTitle = "Voxpane voice question"
-const maxAnswerBytes = 1024 * 1024
 const publishTimeout = 30_000
 const startTimeout = 5_000
 // History scans and publication only need text and metadata. Keep audio reads inline.
@@ -32,6 +31,7 @@ size: small (default), large (tables, diagrams), full (entire work area).
 Theme: Dark.
 Files: Working directory published per answer. Use relative paths and ASCII filenames. Link additional HTML pages as needed.
 HTML: Prefer Tailwind CSS v4 utilities for styling. Inline CSS, SVG and HTTP(S) links supported. No scripts.
+Audio: Use <audio controls src="clip.mp3"></audio> with a relative file path. Files above 32 MiB need a download link.
 PDF links open in the built-in viewer. A view containing only a PDF link displays the PDF directly.`
 
 const scratch = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "opencode/scratch")
@@ -262,7 +262,7 @@ export async function registerVoice(ctx: Plugin.Context) {
       const [last] = (await client.message.list({ sessionID, order: "desc", limit: 1 }, mediaRefs)).data
       if (!last || !stopped(last)) return
       const text = last.content.filter(part => part.type === "text").map(part => part.text).join("\n").trim()
-      if (!text || Buffer.byteLength(text) > maxAnswerBytes || text.includes("\0")) return
+      if (!text || text.includes("\0")) return
       title = viewTitle(text)
       if (!title) return
       messageId = last.id

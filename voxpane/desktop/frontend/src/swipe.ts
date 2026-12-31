@@ -8,7 +8,7 @@ export function swipe(doc: Document, zoom: { scale: number }, move: (delta: numb
     start = undefined
     if (e.touches.length !== 1 || zoom.scale > 1 || doc.getSelection()?.toString()) return
     let node = e.target as HTMLElement | null
-    if (node?.closest("input,textarea,select,button,[contenteditable],[role=slider]")) return
+    if (node?.closest("audio,input,textarea,select,button,[contenteditable],[role=slider]")) return
     while (node && node !== doc.body) {
       if (node.scrollWidth > node.clientWidth + 2 && /auto|scroll/.test(getComputedStyle(node).overflowX)) return
       node = node.parentElement

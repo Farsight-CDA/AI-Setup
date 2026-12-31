@@ -1,5 +1,6 @@
-"""Connects the real app, records a question, sees its answer, follows up and installs an update. Run through headless.sh."""
+"""Connects the real app, records a question, plays audio in its answer, follows up and installs an update. Run through headless.sh."""
 import gzip
+import hashlib
 import json
 import math
 import os
@@ -9,6 +10,7 @@ import struct
 import subprocess
 import threading
 import time
+from compression import zstd
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -19,13 +21,15 @@ home = Path.home()
 install = home / ".local/share/Voxpane-Test"
 session, model = "ses_test", "test/audio"
 GREEN, BLUE = (23, 184, 144), (33, 133, 239)
+PLAYING = (222, 111, 12)
 parts, turns, calls = {}, [], []
+clips = {}
 
 
 def conversation(request):
     status = dict(id=session, title="Demo", model=model, busy=False, lastAnswerId=f"msg_a{len(turns) - 1}" if turns else "", question=None)
-    answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1, manifest=dict(directory="/objects", encoding="zstd", files=[]))
-               for i, text in enumerate(turns) if i >= int(request["after"] or 0)]
+    answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1, manifest=dict(directory="/objects", encoding="zstd", files=files))
+               for i, (text, files) in enumerate(turns) if i >= int(request["after"] or 0)]
     return dict(status, state=str(len(turns)), after=str(len(turns)), answers=answers)
 
 
@@ -46,6 +50,13 @@ class API(BaseHTTPRequestHandler):
             self.reply(token="fixture")
         elif self.path == "/api/requests?state=waiting":
             self.reply(requests=[])
+        elif self.path.startswith("/api/fs/read/"):
+            body = zstd.compress(clips[urlparse(self.path).path.split("/")[-1]])
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            calls.append("clip")
         elif self.path == "/api/events":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -78,7 +89,15 @@ class API(BaseHTTPRequestHandler):
             assert data["sessionId"] == session
             ogg = b"".join(parts[h] for h in data["ogg"])
             assert ogg.startswith(b"OggS") and b"OpusHead" in ogg
-            turns.append(f'<view title="Demo"><div style="background:rgb{BLUE if turns else GREEN};height:90px"></div></view>')
+            files, player = [], ""
+            if not turns:
+                # Echo the recording back as an ordinary answer file. Only actual playback changes the marker.
+                digest = hashlib.sha256(ogg).hexdigest()
+                clips[digest] = ogg
+                files.append(dict(path="clip.ogg", hash=digest, size=len(ogg)))
+                player = (f'<style>audio:playing+div{{background:rgb{PLAYING}!important}}</style>'
+                          '<audio controls loop src="clip.ogg"></audio>')
+            turns.append((f'<view title="Demo">{player}<div style="background:rgb{BLUE if turns else GREEN};height:90px"></div></view>', files))
             self.reply(output={"messageId": data["id"], "attachments": []})
         elif op == "voice_update":
             end = time.monotonic() + 50
@@ -111,8 +130,11 @@ def shows(color):
     def check():
         run("import", "-window", "root", str(home / "screen.png"))
         with Image.open(home / "screen.png") as image:
-            return sum(rgb == color for rgb in image.convert("RGB").get_flattened_data()) > 5000
-    eventually(check)
+            pixels = image.convert("RGB").get_flattened_data()
+            if pixels.count(color) > 5000:
+                y, x = divmod(pixels.index(color), image.width)
+                return x, y
+    return eventually(check)
 
 def record():
     run("xdotool", "keydown", "ctrl+shift+k")
@@ -156,9 +178,15 @@ try:
     eventually(lambda: "models" in calls)
     time.sleep(1)
     record()
-    shows(GREEN)
+    eventually(lambda: "clip" in calls)
+    x, y = shows(GREEN)
     window = run("xdotool", "search", "--onlyvisible", "--name", "^Demo$").split()[0]
     run("xdotool", "windowactivate", "--sync", window)
+    # WebKit's play button sits just above the marker.
+    run("xdotool", "mousemove", str(x + 20), str(y - 24), "click", "1")
+    shows(PLAYING)
+    run("xdotool", "click", "1")
+    shows(GREEN)
     record()
     shows(BLUE)
     assert (calls.count("create_session"), calls.count("voice_send")) == (1, 2), calls
