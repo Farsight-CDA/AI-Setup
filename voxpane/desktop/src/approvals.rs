@@ -36,7 +36,7 @@ pub struct Gate {
     token: Arc<Zeroizing<String>>,
 }
 
-/// What a connection keeps secret. Without Gatepane, it's only the token for OpenCode, like in older versions.
+/// What a connection keeps secret. Without Gatepane, it's only the token for OpenCode.
 #[derive(Serialize, Deserialize)]
 struct Secret {
     opencode: String,
