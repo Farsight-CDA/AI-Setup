@@ -14,6 +14,7 @@ done
 # The services to start with. Later changes from the website stay.
 [ -s run/services.json ] || cp dev/services.json run/services.json
 
+(cd web && npm ci && npm run build)
 blood build -o bin/gatepane
 # The first start needs a link for the management, which then invites everybody else.
 [ -s run/people.json ] || bin/gatepane link dev/gatepane.yaml .

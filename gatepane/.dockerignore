@@ -3,4 +3,6 @@
 !package.lock
 !src
 !web
+web/*.js
+web/node_modules
 !packages

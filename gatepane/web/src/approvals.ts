@@ -1,14 +1,15 @@
-import { call, choice, el, fail, icon, logo, main, nameOf, send, time, visible } from "/common.js";
+import { Refused, call, choice, el, fail, icon, logo, main, messageOf, nameOf, send, time, visible } from "./common.js";
+import type { Body, Entry, Grant, ListEntry, Me, Request, WantedSecret } from "./types.js";
 
 // What people decided. How the service answered is only for the AI.
-const DECIDED = { denied: "Denied", expired: "Expired", withdrawn: "Withdrawn by the AI" };
+const DECIDED: Record<string, string> = { denied: "Denied", expired: "Expired", withdrawn: "Withdrawn by the AI" };
 
 const id = location.pathname.match(/^\/requests\/([a-z0-9]+)$/)?.[1];
-const connection = document.getElementById("connection");
-const waiting = new Map();
+const connection = document.getElementById("connection")!;
+const waiting = new Map<string, ListEntry>();
 
 // Only adds line breaks between the parts, so that numbers and texts stay exactly as they are sent.
-function indentJson(text) {
+function indentJson(text: string) {
   let out = "", depth = 0, inText = false;
   const line = () => "\n" + "  ".repeat(depth);
   for (let i = 0; i < text.length; i++) {
@@ -32,7 +33,7 @@ function indentJson(text) {
 }
 
 // Colors names, texts and other values. Every character stays, even if it isn't JSON after all.
-function highlight(json) {
+function highlight(json: string) {
   if (json.length > 200_000) return visible(json);
   const out = document.createDocumentFragment();
   let at = 0;
@@ -45,23 +46,23 @@ function highlight(json) {
   return out;
 }
 
-function copyButton(text) {
-  const button = el("button", { class: "button small", onclick: async () => {
+function copyButton(text: string) {
+  const button: HTMLButtonElement = el("button", { class: "button small", onclick: async () => {
     try { await navigator.clipboard.writeText(text); button.textContent = "Copied"; } catch { button.textContent = "Can't copy"; }
     setTimeout(() => { button.textContent = "Copy"; }, 2000);
   } }, "Copy");
   return button;
 }
 
-function size(bytes) {
+function size(bytes: number) {
   if (bytes < 1024) return `${bytes} bytes`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-const said = (note) => (note ? [el("div", { class: "said" }, el("small", {}, "The AI says"), el("p", { class: "text" }, visible(note)))] : []);
+const said = (note: string | null) => (note ? [el("div", { class: "said" }, el("small", {}, "The AI says"), el("p", { class: "text" }, visible(note)))] : []);
 
-const from = (entry) => el("div", { class: "from" }, logo(entry.service_title), `${nameOf(entry.service_title)}, ${time(entry.created_at)}`,
+const from = (entry: ListEntry) => el("div", { class: "from" }, logo(entry.service_title), `${nameOf(entry.service_title)}, ${time(entry.created_at)}`,
   entry.strict ? el("span", { class: "needs" }, icon("key"), "YubiKey") : "");
 
 // All that wait
@@ -80,11 +81,11 @@ function drawList() {
 }
 
 async function loadGrants() {
-  const all = (await call("/api/grants")).grants;
-  const row = (grant) => {
-    const revoke = el("button", { class: "button small", onclick: async () => {
+  const all = (await call<{ grants: Grant[] }>("/api/grants")).grants;
+  const row = (grant: Grant) => {
+    const revoke: HTMLButtonElement = el("button", { class: "button small", onclick: async () => {
       revoke.disabled = true;
-      try { await send("DELETE", `/api/grants/${grant.source}/${encodeURIComponent(grant.entry)}`, {}); } catch (error) { if (error.status !== 404) return fail(error); }
+      try { await send("DELETE", `/api/grants/${grant.source}/${encodeURIComponent(grant.entry)}`, {}); } catch (error) { if (!(error instanceof Refused) || error.status !== 404) return fail(error); }
       loadGrants().catch(fail);
     } }, "Revoke");
     return el("div", { class: "row" }, el("div", {}, visible(grant.name), el("small", {}, `Until ${time(grant.until)}`)), revoke);
@@ -97,9 +98,9 @@ async function loadGrants() {
 const note = el("div");
 const head = el("div");
 const bar = el("div", { class: "bar", role: "region", "aria-label": "Decision" });
-let shown = null;
+let shown: Entry | null = null;
 
-function content(body) {
+function content(body: Body) {
   if (body.files.length || body.fields.length) {
     return [
       el("div", { class: "rows" }, ...body.files.map((file, i) => el("div", { class: "row" },
@@ -113,33 +114,33 @@ function content(body) {
   return [el("pre", {}, json ? highlight(indentJson(body.text)) : visible(body.text))];
 }
 
-async function decide(what, body) {
+async function decide(entry: Entry, what: "approve" | "deny", body: object) {
   for (const button of bar.querySelectorAll("button")) button.disabled = true;
-  try { await send("POST", `/api/requests/${id}/${what}`, body, shown.summary); } catch (error) {
+  try { await send("POST", `/api/requests/${id}/${what}`, body, entry.summary); } catch (error) {
     // Somebody else was faster, or it expired.
-    if (error.status === 409) return loadOne();
-    drawChoice();
-    bar.prepend(el("p", { class: "bad grow", role: "alert" }, error.message));
+    if (error instanceof Refused && error.status === 409) return loadOne();
+    drawChoice(entry);
+    bar.prepend(el("p", { class: "bad grow", role: "alert" }, messageOf(error)));
     return;
   }
   location.href = "/";
 }
 
-function drawChoice() {
-  const approve = () => decide("approve", shown.secret ? { for: main.querySelector("[name=for]:checked").value } : {}).catch(fail);
+function drawChoice(entry: Entry) {
+  const approve = () => decide(entry, "approve", entry.secret ? { for: main.querySelector<HTMLInputElement>("[name=for]:checked")!.value } : {}).catch(fail);
   bar.replaceChildren(
-    el("button", { class: "button plain", onclick: () => decide("deny", {}).catch(fail) }, "Deny"),
-    el("button", { class: shown.strict ? "button key" : "button go", onclick: approve }, ...(shown.strict ? [icon("key"), "Approve with YubiKey"] : ["Approve"])));
+    el("button", { class: "button plain", onclick: () => decide(entry, "deny", {}).catch(fail) }, "Deny"),
+    el("button", { class: entry.strict ? "button key" : "button go", onclick: approve }, ...(entry.strict ? [icon("key"), "Approve with YubiKey"] : ["Approve"])));
 }
 
-function drawDecided(state) {
+function drawDecided(state: string) {
   bar.replaceChildren(el("p", { class: "grow", role: "status" }, DECIDED[state] ?? "Approved"), el("a", { class: "button", href: "/" }, "All requests"));
 }
 
 async function loadOne() {
-  let entry;
-  try { entry = await call(`/api/requests/${id}`); } catch (error) {
-    if (error.status !== 404) throw error;
+  let entry: Entry;
+  try { entry = await call<Entry>(`/api/requests/${id}`); } catch (error) {
+    if (!(error instanceof Refused) || error.status !== 404) throw error;
     main.replaceChildren(el("div", { class: "nothing" }, el("h1", {}, "This request doesn't exist anymore"),
       el("p", { class: "quiet" }, "It was decided more than an hour ago, or Gatepane was restarted."), el("a", { class: "button", href: "/" }, "All requests")));
     return;
@@ -151,7 +152,7 @@ async function loadOne() {
   if (entry.secret) drawFields(entry.secret);
   if (entry.state === before?.state && entry.strict === before.strict) return;
   document.title = `${entry.summary} – Gatepane`;
-  if (entry.state === "waiting") drawChoice(); else drawDecided(entry.state);
+  if (entry.state === "waiting") drawChoice(entry); else drawDecided(entry.state);
   if (before) return;
   main.replaceChildren(
     el("a", { class: "quiet small", href: "/" }, "← All requests"),
@@ -159,22 +160,22 @@ async function loadOne() {
     el("h1", {}, visible(entry.summary)),
     note,
     entry.details ? el("p", {}, entry.details) : "",
-    ...(entry.secret ? secretParts(entry) : requestParts(entry.request)),
+    ...(entry.request ? requestParts(entry.request) : secretParts(entry)),
     bar);
 }
 
 const fieldList = el("div", { class: "rows" });
 
-function drawFields({ fields, asked }) {
+function drawFields({ fields, asked }: WantedSecret) {
   fieldList.replaceChildren(...fields.map((field) => el("div", { class: "row" }, el("div", {}, visible(field)), asked.includes(field) ? el("span", { class: "quiet small" }, "Asked for this") : "")));
 }
 
-const secretParts = (entry) => [
+const secretParts = (entry: Entry) => [
   el("h2", {}, "What the AI in your devbox can read"), fieldList,
   ...(entry.state === "waiting" ? [el("h2", {}, "For how long?"), choice("for", "How long the AI may use it", [["hour", "1 hour"], ["day", "1 day"]], "hour", true)] : []),
 ];
 
-const requestParts = (request) => [
+const requestParts = (request: Request) => [
   el("div", { class: "title" }, el("h2", {}, "What will be sent"), request.body?.text ? copyButton(request.body.text) : ""),
   el("pre", {}, request.method, " ", visible(request.url)),
   ...(request.body ? content(request.body) : []),
@@ -186,7 +187,7 @@ const requestParts = (request) => [
 // Start
 
 async function loadList() {
-  const { requests } = await call("/api/requests?state=waiting");
+  const { requests } = await call<{ requests: ListEntry[] }>("/api/requests?state=waiting");
   waiting.clear();
   for (const entry of requests) waiting.set(entry.id, entry);
   drawList();
@@ -198,7 +199,7 @@ const load = () => (id ? loadOne() : loadList()).catch(fail);
 function watch() {
   const events = new EventSource("/api/events");
   events.addEventListener("request", (event) => {
-    const entry = JSON.parse(event.data);
+    const entry: ListEntry = JSON.parse(event.data);
     if (id) { if (entry.id === id) loadOne().catch(fail); return; }
     if (entry.state === "waiting") waiting.set(entry.id, entry); else waiting.delete(entry.id);
     drawList();
@@ -208,8 +209,8 @@ function watch() {
 }
 
 try {
-  const me = await call("/api/me");
-  const account = document.getElementById("account");
+  const me = await call<Me>("/api/me");
+  const account = document.getElementById("account")!;
   account.textContent = me.title;
   account.hidden = false;
   await load();

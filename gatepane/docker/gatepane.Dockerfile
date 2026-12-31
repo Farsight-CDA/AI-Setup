@@ -12,10 +12,17 @@ COPY package.blood package.lock ./
 COPY src src
 RUN blood build -o /build/gatepane
 
+FROM node:26.15.0-bookworm-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web .
+RUN npm run build
+
 FROM ubuntu:26.04
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=build /build/gatepane /usr/local/bin/gatepane
-COPY web /usr/share/gatepane/web
+COPY --from=web /web/*.html /web/*.css /web/*.js /usr/share/gatepane/web/
 COPY packages /usr/share/gatepane/packages
 USER 10001:10001
 CMD ["gatepane", "/etc/gatepane/gatepane.yaml"]
