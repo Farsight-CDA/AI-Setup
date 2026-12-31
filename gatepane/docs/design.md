@@ -16,6 +16,8 @@ Lets AI agents use company APIs without ever seeing the keys. To try it: `dev/ru
 - **Four levels** for each action and secret: `allow`, `approval` (a click), `yubikey` (a touch, too) and `deny`. A security key signs
   exactly the method, address and body of one approval, so a stolen login or a changed website can't approve something else
   later. Changing rules, keys or links needs the PIN as well.
+- **Apps can log in without a security key:** whoever is logged in gets a code that works once within five minutes, as a QR code or a
+  link. Their key signs that, with its PIN. The app gets a login of its own, so nothing secret is in the QR code for long.
 - **One login for the devbox, too:** whoever is logged in gets a code from OpenCode that works once, and their app uses it directly at
   the devbox. A helper in the devbox waits for that, so Gatepane needs neither OpenCode's password nor a way into the devbox.
 - **Requests belong to a conversation:** the helper finds the process that sent a request and the conversation that started it, so

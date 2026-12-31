@@ -15,6 +15,7 @@
 - A conversation only shows its own requests. Everything else is one bar in the window used last. It looks like a
   minimized question and leads to the website.
 - Nobody approves by voice. What OpenCode asks can only be allowed once, because "always" would change its rules for good.
+- Voxpane only connects through Gatepane, with a security key, or with a QR code from its website. The same as a link is only for Linux.
 - The login at Gatepane is sealed together with the token for OpenCode, so there is only one thing to unlock.
 
 ## Open
@@ -22,5 +23,6 @@
 - The server never deletes files, not even with their conversation.
 - OpenCode refuses recordings above 20 MiB, just under eleven minutes. The apps don't say so beforehand.
 - The login at Gatepane stays valid for up to 30 days after a connection was removed from the app. "Log out everywhere" ends it.
-- On Linux, Voxpane can't use security keys yet, so people log in with a link and approve on the website.
+- On Linux, Voxpane can't use security keys yet, so people log in with a link and approve what needs one on the website.
+- The token for OpenCode never expires, unlike the login at Gatepane. Only a new password of OpenCode ends it, on all devices.
 - Focus, several displays and file dialogs are only tested by hand.

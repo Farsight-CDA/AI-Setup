@@ -68,7 +68,7 @@ impl Vault {
                 &mut data,
             )
             .ok()
-            .context("Cannot unlock connection. Pair again.")?;
+            .context("Cannot unlock connection. Log in again.")?;
         let (server, token): (String, String) = serde_json::from_slice(plain)?;
         Ok((server, Zeroizing::new(token)))
     }

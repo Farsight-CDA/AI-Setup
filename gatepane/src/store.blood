@@ -84,6 +84,7 @@ pub struct Store {
     people: gatepane.people.People,
     /// Challenges that a security key signed, until they'd end anyway, in seconds on the monotonic clock.
     spent: Vec<(str, u64)>,
+    pub codes: Vec<gatepane.login.Code>,
     /// What the helpers in the devboxes have to do, and when they were there last.
     pub tasks: Vec<gatepane.helper.Task>,
     pub helpers: Vec<gatepane.helper.Seen>,
@@ -104,7 +105,7 @@ pub struct Limits {
 }
 
 pub fn Store.new(move live: gatepane.live.Live, move levels: Vec<gatepane.secrets.Level>, move people: gatepane.people.People) -> Store {
-    Store { live, entries: [], levels, grants: [], people, spent: [], tasks: [], helpers: [], vaults: [], changes: 0, counts: gatepane.metrics.Counts.new() }
+    Store { live, entries: [], levels, grants: [], people, spent: [], codes: [], tasks: [], helpers: [], vaults: [], changes: 0, counts: gatepane.metrics.Counts.new() }
 }
 
 pub fn State.name(s: State) -> str {

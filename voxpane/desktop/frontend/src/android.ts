@@ -9,7 +9,7 @@ import { uploads, type Upload } from "./upload"
 import { countdown, duration, onTryAgain, showProgress, type Progress, type TurnFailure } from "./progress"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
-import { PAIR, access, bridge, gatepane, problem, showProblem, showWaiting as showTarget, terminal, buttons, type ModelFailure, type Step } from "./connect"
+import { access, bridge, gatepane, problem, showProblem, showWaiting as showTarget, buttons, type ModelFailure, type Step } from "./connect"
 import { icon } from "./statusIcon"
 import { zoomable } from "./zoom"
 import type { Model, Page } from "./ipc"
@@ -569,7 +569,7 @@ async function openConversation({ reopen, warning }: NonNullable<typeof pendingO
 const stage = el("stageView")
 // Paired, but not saved yet. The user names these connections after the first success.
 const unsaved = new Map<string, Storage>()
-type Pair = { link: string; host: string; id: string; login?: boolean }
+type Pair = { link: string; host: string; id: string; key: boolean }
 // The plugin version that the user connected to anyway, see version.rs.
 const accepted = (id: string) => localStorage.getItem(`accepted:${id}`) ?? ""
 
@@ -580,7 +580,7 @@ function showFailure(id: string, failure: { detail: string; models?: ModelFailur
   const target = profiles.find(p => p.id === id) ?? { name: "OpenCode" }
   const found = problem(target, failure)
   const again: Step = { label: "Try again", run: () => connect(id) }
-  const steps: Step[] = found.fix === "pair" ? linkSources(id)
+  const steps: Step[] = found.fix === "pair" ? logins(id)
     : found.fix === "download" ? [{ label: "Download", run: () => invoke("releases") }, { ...again, secondary: true }]
     : [again]
   if (found.accept) steps.push({ label: "Connect anyway", quiet: true, run: () => {
@@ -588,7 +588,7 @@ function showFailure(id: string, failure: { detail: string; models?: ModelFailur
     return connect(id)
   } })
   if (profiles.length > 1) steps.push({ label: "Switch connection", quiet: true, run: openSwitcher })
-  showProblem(stage, found.fix === "pair" ? { ...found, command: PAIR } : found, failure, steps)
+  showProblem(stage, found, failure, steps)
 }
 
 async function connect(id = "", pair?: Pair) {
@@ -618,7 +618,7 @@ async function connect(id = "", pair?: Pair) {
       button("startupSettings").disabled = false
     }
     const info = await invoke<Connection | FailedConnection | null>(pair ? "pair" : "connect", pair
-      ? { link: pair.link, id: pair.id, name: known?.name ?? (pair.login ? "" : pair.host), mode: known?.mode ?? "session" }
+      ? { link: pair.link, id: pair.id, name: known?.name ?? "", mode: known?.mode ?? "session" }
       : { id, accepted: accepted(id) })
     if (!info) {
       // The user cancelled the unlock or the request.
@@ -630,7 +630,7 @@ async function connect(id = "", pair?: Pair) {
       return
     }
     showProfiles(info)
-    if (pair?.login) localStorage.setItem("gatepane", pair.host)
+    if (pair) localStorage.setItem("gatepane", pair.host)
     const mode = profiles.find(p => p.id === info.id)?.mode
     if (pair && mode === "session" && known?.mode !== "session") unsaved.set(info.id, (known?.mode as Storage) ?? "device")
     if ("failure" in info) {
@@ -675,9 +675,8 @@ async function connect(id = "", pair?: Pair) {
   }
 }
 
-// ---------- A new connection, or a new link for a saved one
+// ---------- A new connection, or a new login for a saved one
 let renewing = ""
-el("pairCommand").append(terminal(PAIR))
 function askForLink(id = "", error = "") {
   renewing = id
   const known = profiles.find(p => p.id === id)
@@ -685,16 +684,16 @@ function askForLink(id = "", error = "") {
   el("linkError").textContent = error
   screen("pairing")
 }
-function linkSources(id?: string): Step[] {
+function logins(id?: string): Step[] {
   const open = (text: string, target: string) => {
     const found = access(text)
     return "error" in found ? askForLink(target, found.error) : connect("", { ...found, id: target })
   }
-  const read = async (op: "scan" | "clipboardText") => {
+  const scan = async () => {
     if (busy) return
     const target = id ?? renewing
     try {
-      const { text } = await invoke<{ text?: string }>(op)
+      const { text } = await invoke<{ text?: string }>("scan")
       // The user closed the scanner.
       if (text === undefined) return
       await open(text, target)
@@ -704,12 +703,11 @@ function linkSources(id?: string): Step[] {
     { label: "Log in with YubiKey", icon: "yubikey", run: () => {
       if (!busy) return open(el("pairing").hidden ? gatepane() : input("gatepane").value, id ?? renewing)
     } },
-    { label: "Scan QR code", icon: "scan", secondary: true, run: () => read("scan") },
-    { label: "Paste link", icon: "paste", secondary: true, run: () => read("clipboardText") },
+    { label: "Scan QR code from Gatepane", icon: "scan", secondary: true, run: scan },
   ]
 }
 input("gatepane").value = gatepane()
-el("linkSources").append(...buttons(linkSources()).children)
+el("logIn").append(...buttons(logins()).children)
 button("addProfile").onclick = () => askForLink()
 button("cancelPair").onclick = () => {
   if (startupId) screen("startup")
@@ -816,7 +814,7 @@ async function forget(p: Profile) {
   if (busy) return
   const dialog = el("removeProfile") as HTMLDialogElement
   dialog.returnValue = ""
-  el("removeInfo").textContent = `You will need a new pairing link to reconnect to ${p.name}.`
+  el("removeInfo").textContent = `You will have to log in again to reconnect to ${p.name}.`
   dialog.showModal()
   await new Promise<void>(resolve => { dialog.onclose = () => resolve() })
   if (dialog.returnValue !== "remove") return
@@ -1491,7 +1489,7 @@ function showOutage(down: Failure | null) {
   }
   show()
   if (down.retry && down.delay) ticking = setInterval(show, 250)
-  el("linkFix").textContent = !down.retry ? "Pair again" : down.delay ? "Retry" : ""
+  el("linkFix").textContent = !down.retry ? "Log in again" : down.delay ? "Retry" : ""
   el("linkFix").onclick = () => down.retry ? interrupt() : askForLink(profile)
 }
 onTryAgain(async () => {

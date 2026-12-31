@@ -66,7 +66,7 @@ impl Failure {
             .as_ref()
             .and_then(|f| f.status)
             .or_else(|| http.and_then(|e| e.status()).map(|s| s.as_u16()));
-        let kind = if matches!(code, Some(401 | 403)) {
+        let kind = if matches!(code, Some(401 | 403)) || error.is::<approvals::LoggedOut>() {
             "denied"
         } else if let Some(f) = &models {
             if f.missing {
@@ -138,7 +138,7 @@ pub struct Session {
     pub server: Option<String>,
     pub saved: bool,
     pub active: bool,
-    // The user's login at Gatepane, if this connection has one.
+    // The user's login at Gatepane, while connected.
     pub gate: Option<approvals::Gate>,
     #[cfg(windows)]
     accepted: String,
@@ -172,10 +172,7 @@ impl Connections {
                 return Ok((r.server.clone(), r.token.clone()));
             }
         }
-        let (server, token) = match approvals::address(&link) {
-            Some(url) => approvals::log_in(&url, sign).await?,
-            None => redeem(&link).await?,
-        };
+        let (server, token) = approvals::log_in(&link, sign).await?;
         *self.redeemed.lock().unwrap() = Some(Redeemed {
             link,
             server: server.clone(),
@@ -224,8 +221,6 @@ pub fn disconnect(app: &AppHandle) {
         }
     });
 }
-
-use crate::client::redeem;
 
 pub fn setup(app: &AppHandle) -> Result<bool> {
     let path = app.path().app_config_dir()?.join("connection.json");
@@ -499,7 +494,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
         let prepare = async {
             let (server, token) = match op {
                 "pair" => {
-                    let link = value["link"].as_str().context("Missing pairing link")?;
+                    let link = value["link"].as_str().context("Missing link")?;
                     let sign = signer(app, "settings");
                     tokio::select! {
                         biased;
@@ -556,7 +551,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
                     server: Some(server),
                     active: true,
                     saved: op != "pair",
-                    gate,
+                    gate: Some(gate),
                     #[cfg(windows)]
                     accepted: accepted.clone(),
                     #[cfg(windows)]

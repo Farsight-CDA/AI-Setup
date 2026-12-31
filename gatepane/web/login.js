@@ -52,4 +52,10 @@ async function drawSetup() {
     el("p", { class: "quiet small" }, "Never share this link, not even with the AI."));
 }
 
-if (location.pathname === "/setup") drawSetup().catch(fail); else drawLogin();
+// Somebody scanned the QR code for Voxpane with something else.
+function drawApp() {
+  document.title = "Voxpane – Gatepane";
+  main.replaceChildren(el("h1", {}, "This is for Voxpane"), el("p", { class: "quiet" }, "Add a connection there, and scan the QR code."));
+}
+
+if (location.pathname === "/setup") drawSetup().catch(fail); else if (location.pathname === "/app") drawApp(); else drawLogin();

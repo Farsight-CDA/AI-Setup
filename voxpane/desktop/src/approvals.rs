@@ -5,7 +5,7 @@ use crate::client::{redeem, Client, Question};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::{future::BoxFuture, StreamExt};
-use reqwest::{Method, StatusCode, Url};
+use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -36,7 +36,7 @@ pub struct Gate {
     token: Arc<Zeroizing<String>>,
 }
 
-/// What a connection keeps secret. Without Gatepane, it's only the token for OpenCode.
+/// What a connection keeps secret.
 #[derive(Serialize, Deserialize)]
 struct Secret {
     opencode: String,
@@ -54,36 +54,19 @@ fn http() -> Result<reqwest::Client> {
         .build()?)
 }
 
-/// The token for OpenCode, and the login at Gatepane if there is one.
-pub fn open(secret: &str) -> Result<(Zeroizing<String>, Option<Gate>)> {
-    if !secret.starts_with('{') {
-        return Ok((Zeroizing::new(secret.to_owned()), None));
-    }
+/// The token for OpenCode, and the login at Gatepane.
+pub fn open(secret: &str) -> Result<(Zeroizing<String>, Gate)> {
     let Secret {
         opencode,
         url,
         gatepane,
-    } = serde_json::from_str(secret).context("Log in again")?;
+    } = serde_json::from_str(secret).map_err(|_| LoggedOut)?;
     let gate = Gate {
         http: http()?,
         url,
         token: Arc::new(Zeroizing::new(gatepane)),
     };
-    Ok((Zeroizing::new(opencode), Some(gate)))
-}
-
-/// The website of Gatepane, if this is its address and not a pairing link.
-pub fn address(text: &str) -> Option<String> {
-    let text = text.trim();
-    let url = Url::parse(text)
-        .ok()
-        .filter(Url::has_host)
-        .or_else(|| Url::parse(&format!("https://{text}")).ok())?;
-    let plain = url.username().is_empty()
-        && url.password().is_none()
-        && !url.path().starts_with("/auth/connect/");
-    let secure = url.scheme() == "https" || cfg!(test);
-    (plain && secure && url.has_host()).then(|| url.origin().ascii_serialization())
+    Ok((Zeroizing::new(opencode), gate))
 }
 
 async fn read(response: reqwest::Response) -> Result<(StatusCode, Value)> {
@@ -98,33 +81,39 @@ fn refused(status: StatusCode, answer: &Value) -> anyhow::Error {
     }
 }
 
-/// Logs in with a security key and connects the devbox. Gives its address and the secret to keep.
-pub async fn log_in(url: &str, sign: &Signer) -> Result<(String, Zeroizing<String>)> {
+/// Logs in and connects the devbox. `link` is the address of Gatepane, where a security key logs in, or a link from there with
+/// a code that works once. Gives the address of the devbox and the secret to keep.
+pub async fn log_in(link: &str, sign: &Signer) -> Result<(String, Zeroizing<String>)> {
     let http = http()?;
+    let (url, code) = match link.split_once("/app#") {
+        Some((url, code)) => (url, Some(code)),
+        None => (link, None),
+    };
     let post = |path: &str, body: Value| http.post(format!("{url}{path}")).json(&body).send();
     let host = url.split("://").last().unwrap_or(url);
     let unreachable = |_| anyhow::anyhow!("Can’t reach {host}");
-    let (status, start) = read(
-        post("/api/login/start", json!({}))
-            .await
-            .map_err(unreachable)?,
-    )
-    .await?;
-    ensure!(
-        status.is_success() && start["challenge"].is_string(),
-        "This isn’t the address of Gatepane"
-    );
-    let mut signed = sign(Sign {
-        rp_id: text(&start["rp_id"]),
-        origin: url.to_owned(),
-        challenge: text(&start["challenge"]),
-        keys: vec![],
-        pin: true,
-        reason: "Log in".into(),
-    })
-    .await?;
-    signed["app"] = json!(true);
-    let (status, login) = read(post("/api/login", signed).await.map_err(unreachable)?).await?;
+    let answer = if let Some(code) = code {
+        post("/api/login/code", json!({"code":code})).await
+    } else {
+        let start = post("/api/login/start", json!({})).await;
+        let (status, start) = read(start.map_err(unreachable)?).await?;
+        ensure!(
+            status.is_success() && start["challenge"].is_string(),
+            "This isn’t the address of Gatepane"
+        );
+        let mut signed = sign(Sign {
+            rp_id: text(&start["rp_id"]),
+            origin: url.to_owned(),
+            challenge: text(&start["challenge"]),
+            keys: vec![],
+            pin: true,
+            reason: "Log in".into(),
+        })
+        .await?;
+        signed["app"] = json!(true);
+        post("/api/login", signed).await
+    };
+    let (status, login) = read(answer.map_err(unreachable)?).await?;
     ensure!(status.is_success(), refused(status, &login));
     let gatepane = Zeroizing::new(text(&login["token"]));
     ensure!(!gatepane.is_empty(), "Gatepane didn’t log you in");
@@ -387,7 +376,7 @@ impl Gate {
 }
 
 #[derive(Debug)]
-struct LoggedOut;
+pub struct LoggedOut;
 impl std::fmt::Display for LoggedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("Log in to Gatepane again")

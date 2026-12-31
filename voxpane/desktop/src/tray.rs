@@ -97,7 +97,7 @@ pub fn status(s: &State) -> Status<'_> {
             (text, "connections", "Connection settings…")
         }
         "offline" => ("Server unreachable", "connections", "Connection settings…"),
-        "denied" if profile.is_some() => ("Access denied", "pair", "Pair again…"),
+        "denied" if profile.is_some() => ("Access denied", "pair", "Log in again…"),
         "denied" => ("Access denied", "connections", "Connection settings…"),
         "models" => ("Models unavailable", "connections", "Connection settings…"),
         _ if profile.is_some() => ("Disconnected", "select", "Connect…"),

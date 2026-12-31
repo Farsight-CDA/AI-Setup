@@ -55,6 +55,7 @@ pub struct Caller {
     pub account: str,
     /// The name of the key that they logged in with, for the log.
     pub key: str,
+    pub key_id: str,
     pub until: std.time.Timestamp,
 }
 
@@ -90,7 +91,7 @@ pub fn People.caller(p: People, hash: str, now: std.time.Timestamp) -> Option<Ca
     for a in p.accounts {
         for l in a.logins {
             if l.hash != hash || now.ns >= l.until.ns { continue }
-            for k in a.keys { if k.id == l.key { return .Some(Caller { account: a.id.clone(), key: k.name.clone(), until: l.until }) } }
+            for k in a.keys { if k.id == l.key { return .Some(Caller { account: a.id.clone(), key: k.name.clone(), key_id: k.id.clone(), until: l.until }) } }
         }
     }
     .None

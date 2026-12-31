@@ -21,15 +21,6 @@
   .wire i:nth-child(3) { animation-delay:.36s }
 }
 @keyframes wire { 0%, 60%, 100% { opacity:.22; transform:none } 30% { opacity:1; transform:scale(1.25) } }
-.terminal {
-  display:flex; align-items:center; gap:10px; width:100%; padding:7px 7px 7px 15px; border:1px solid var(--line); border-radius:12px;
-  background:#0d1016; text-align:left;
-}
-.terminal::before { content:"$"; color:#b987ff; font-family:ui-monospace,Consolas,monospace }
-.terminal code {
-  flex:1; min-width:0; padding:0; background:none; color:#dffcfc; font:13.5px/1.5 ui-monospace,"Cascadia Code",Consolas,monospace;
-  overflow-wrap:anywhere; user-select:all; -webkit-user-select:all;
-}
 .versions { display:grid; grid-template-columns:1fr 1fr; width:100%; border:1px solid var(--line); border-radius:12px; background:var(--tint) }
 .versions span { padding:10px 14px }
 .versions span + span { border-left:1px solid var(--line) }

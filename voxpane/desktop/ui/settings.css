@@ -76,8 +76,7 @@ body.settings {
 #settings #removeProfile.confirm { background:#4a2a30; color:#ffc4c4 }
 #linkForm { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); margin:26px 0 0 }
 #linkForm label { display:block; margin:0; line-height:30px; font-size:15px; font-weight:600; color:var(--ink) }
-#linkHint { display:grid; gap:10px; margin-top:22px; padding-top:20px; border-top:1px solid var(--line) }
-#connection #linkHint p { margin:0; font-size:13px; color:var(--secondary) }
+#connection #linkHint { margin:0; font-size:13px; color:var(--secondary) }
 #settings #submitLink { display:flex; align-items:center; justify-content:center; gap:9px }
 .linkField { position:relative }
 #settings #link { padding-right:52px }

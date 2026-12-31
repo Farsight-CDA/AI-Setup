@@ -433,7 +433,7 @@ priv fn static_file(app: gatepane.app.App, path: str) -> gatepane.app.Own {
     let parts = path.split("/")
     let name = if path == "/" || (parts.len() == 3 && parts[1] == "requests") {
         "index.html"
-    } else if path == "/login" || path == "/setup" {
+    } else if path == "/login" || path == "/setup" || path == "/app" {
         "login.html"
     } else if path == "/account" {
         "account.html"

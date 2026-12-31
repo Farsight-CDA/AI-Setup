@@ -1,4 +1,4 @@
-"""Pairs the real app, records a question, sees its answer, follows up and installs an update. Run through headless.sh."""
+"""Connects the real app, records a question, sees its answer, follows up and installs an update. Run through headless.sh."""
 import gzip
 import json
 import math
@@ -44,6 +44,13 @@ class API(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/auth/connect/test":
             self.reply(token="fixture")
+        elif self.path == "/api/requests?state=waiting":
+            self.reply(requests=[])
+        elif self.path == "/api/events":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            time.sleep(120)
         else:
             self.send_error(404)
 
@@ -57,7 +64,11 @@ class API(BaseHTTPRequestHandler):
         data = json.loads(body or "{}").get("input", {})
         op = url.path.split("/")[-1]
         calls.append(op)
-        if op == "version":
+        if url.path == "/api/login/code":
+            self.reply(token="login", management=False)
+        elif url.path == "/api/connect":
+            self.reply(url=f"https://{self.headers['Host']}", code="test", expires_in=300)
+        elif op == "version":
             self.reply(output={"version": os.environ["VOXPANE_VERSION"]})
         elif op == "models":
             self.reply(output={"models": [{"id": model, "name": "Test", "variants": [], "audio": True}], "recent": [model], "uploads": "/uploads"})
@@ -137,10 +148,10 @@ try:
     children.append(subprocess.Popen(["pacat", "--device=test", "--latency-msec=50", "--channels=1", "--rate=16000", str(home / "input.raw")]))
     run("xset", "r", "off")
     launch(1)
-    # The first launch asks for a pairing link.
+    # The first launch asks for a link from Gatepane.
     run("xdotool", "search", "--sync", "--onlyvisible", "--name", "Settings$", "windowactivate", "--sync")
     time.sleep(2)
-    run("xdotool", "type", f"https://localhost:{server.server_port}/auth/connect/test")
+    run("xdotool", "type", f"https://localhost:{server.server_port}/app#test")
     run("xdotool", "key", "Return")
     eventually(lambda: "models" in calls)
     time.sleep(1)

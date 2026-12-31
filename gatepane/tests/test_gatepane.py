@@ -201,6 +201,32 @@ class Login(Case):
         self.assertEqual(self.gate.login(before).json["management"], True)
 
 
+    def test_code_for_an_app(self):
+        def code() -> str:
+            made = self.gate.person("POST", "/api/app", {})
+            self.assertEqual((made.status, made.json["expires_in"]), (200, 300), made)
+            url, _, code = made.json["link"].partition("#")
+            self.assertEqual(url, f"{self.gate.url}/app")
+            return code
+        use = lambda code: self.gate.post("/api/login/code", {"code": code})
+        self.refused(self.gate.person("POST", "/api/app", {}, confirm=False), 403, "confirmation_needed")
+        self.assertEqual(self.gate.admin("POST", "/app", {}).status, 404)
+        first = code()
+        login = use(first)
+        self.assertEqual((login.status, login.json["account"], login.json["management"]), (200, "alice", False), login)
+        self.assertIsNone(login["Set-Cookie"])
+        me = self.gate.web("GET", "/api/me", headers={"Authorization": f"Bearer {login.json['token']}"})
+        self.assertEqual(me.json["account"], "alice")
+        for wrong in (first, "", "x" * 43):
+            self.refused(use(wrong), 400, "refused")
+        self.assertNotIn(first, self.gate.log())
+        # It ends with the login that made it.
+        late = code()
+        self.assertEqual(self.gate.person("POST", "/api/logout", {}).status, 204)
+        self.refused(use(late), 400, "refused")
+        self.gate.logins["alice"] = self.gate.cookie_of(self.gate.login(self.gate.keys["alice"]))
+
+
 class Helper(Case):
     def test_code_for_an_app(self):
         def helper(body: dict, answers: list, devbox="alice"):

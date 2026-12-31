@@ -103,7 +103,7 @@ pub async fn redeem(link: &str) -> Result<(String, Zeroizing<String>)> {
     ensure!(!response.status().is_server_error(), unreachable());
     ensure!(
         response.status().is_success(),
-        "Link expired. Run the command again."
+        "Link expired. Get a new one."
     );
     #[derive(serde::Deserialize)]
     struct Pair {

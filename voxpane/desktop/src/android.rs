@@ -328,24 +328,17 @@ impl Connection {
                 tokio::pin!(cancelled);
                 let (profile, server, catalog, token) = if op == "pair" {
                     let link = input["link"].as_str().unwrap_or_default();
-                    // It can also be the address of Gatepane, where a security key logs in.
                     let sign = signer(app);
-                    let connect = async {
-                        match approvals::address(link) {
-                            Some(url) => approvals::log_in(&url, &sign).await,
-                            None => client::redeem(link).await,
-                        }
-                    };
                     let (server, token) = tokio::select! {
                         biased;
                         () = &mut cancelled => return Ok(Value::Null),
-                        result = connect => result?,
+                        result = approvals::log_in(link, &sign) => result?,
                     };
                     let name = match input["name"].as_str() {
                         Some(name) if !name.is_empty() => name,
                         _ => server.trim_start_matches("https://"),
                     };
-                    // Without an ID, the link adds a new connection.
+                    // Without an ID, this adds a new connection.
                     let id = match input["id"].as_str() {
                         Some(id) if !id.is_empty() => id.to_owned(),
                         _ => uuid::Uuid::new_v4().to_string(),
@@ -376,11 +369,17 @@ impl Connection {
                     };
                     let id = saved["id"].as_str().context("Missing connection")?;
                     let token = zeroize::Zeroizing::new(
-                        saved["token"].as_str().context("Pair again")?.to_owned(),
+                        saved["token"].as_str().context("Log in again")?.to_owned(),
                     );
                     (id.to_owned(), server.to_owned(), catalog, token)
                 };
-                let (opencode, gate) = approvals::open(&token)?;
+                let Ok((opencode, gate)) = approvals::open(&token) else {
+                    // It can only be fixed with a new login, like when the server refuses it.
+                    return Ok(json!({
+                        "failure": {"status":401,"network":false,"detail":"Log in to Gatepane again","attempts":1,"elapsedMs":0},
+                        "id": profile, "profiles": catalog["profiles"]
+                    }));
+                };
                 let mut api = Client::authenticated(server.clone(), &opencode)?;
                 // Keep the previous connection intact until the destination is usable.
                 let accepted = input["accepted"].as_str().unwrap_or_default();
@@ -433,7 +432,7 @@ impl Connection {
                     listening_model,
                     ..Self::default()
                 };
-                follow(app, gate);
+                follow(app, Some(gate));
                 return Ok(
                     json!({"server":self.server,"models":self.catalog.models,"settings":settings,
                     "id":self.profile,"profiles":catalog["profiles"],"warning":catalog["warning"]}),
@@ -881,7 +880,6 @@ async fn voice(
             | "camera"
             | "gallery"
             | "clipboard"
-            | "clipboardText"
             | "scan"
             | "answerPreview"
     ) {

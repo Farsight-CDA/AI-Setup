@@ -17,7 +17,6 @@ const paths: Record<string, string> = {
   cancel: "M6 6l12 12M6 18 18 6",
   stop: "M6 6h12v12H6z",
   plug: "M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4",
-  copy: "M9 9h11v12H9zM5 15H4V3h11v2",
   paste: "M9 4H5v17h14V4h-4M9 2h6v4H9z",
   scan: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM20 14h1M20 20h1M17 20h.1",
   device: "M7 20c1.5-3 2-5 2-8a3 3 0 0 1 6 0c0 4-.5 6-1.5 9M12 12c0 4-.7 6.5-2 9M5 16c.8-1.5 1-2.5 1-4a6 6 0 0 1 12 0c0 3-.2 5-.8 7M4 8a9.5 9.5 0 0 1 16 0",

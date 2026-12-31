@@ -78,17 +78,14 @@
       <button id="removeProfile" class="quiet">Remove</button>
     </div>
     <div id="linkForm" hidden>
-      <label for="link">Gatepane address or pairing link</label>
+      <label id="linkLabel" for="link"></label>
       <div class="linkField">
         <input id="link" autocomplete="off" spellcheck="false" placeholder="https://…" aria-describedby="linkError linkHint" />
         <button id="paste" class="quiet" title="Paste" aria-label="Paste"></button>
       </div>
       <p id="linkError" role="alert"></p>
       <button id="submitLink" class="primary" disabled></button>
-      <div id="linkHint">
-        <p>Without Gatepane, run this in your devbox and paste the link:</p>
-        <div id="pairCommand"></div>
-      </div>
+      <p id="linkHint"></p>
     </div>
     <div id="pairStage" class="connectView" hidden></div>
     <div id="protection" class="connectView" hidden>

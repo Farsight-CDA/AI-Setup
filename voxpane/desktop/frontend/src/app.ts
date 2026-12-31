@@ -1,5 +1,5 @@
 import { action, asset, snapshot, type Outage, type Page, type Preferences, type Settings } from "./ipc"
-import { PAIR, access, bridge, gatepane, problem, showProblem, showWaiting, terminal, type Failure, type Problem, type Step, type Target } from "./connect"
+import { access, bridge, gatepane, problem, showProblem, showWaiting, type Failure, type Problem, type Step, type Target } from "./connect"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
 import { answerDocument } from "./answer"
@@ -42,7 +42,7 @@ function flash(text: string) {
   showNote()
 }
 window.addEventListener("notice", e => flash((e as CustomEvent<string>).detail))
-const fixes = { retry: "Retry", pair: "Pair again", connections: "Connections" }
+const fixes = { retry: "Retry", pair: "Log in again", connections: "Connections" }
 function showNote() {
   const next = outage && outage.retry !== null ? countdown(attempt) : ""
   // An unsent recording already says that there is no connection.
@@ -105,7 +105,6 @@ $("paste").append(icon("paste"))
 $("disconnect").prepend(icon("disconnected"))
 for (const id of ["switchAdd", "addProfile"]) $(id).prepend(icon("add"))
 $("remember").prepend(icon("passkey"))
-$("pairCommand").append(terminal(PAIR))
 $("protection").querySelector(".message")!.prepend(bridge("server", "done"))
 settingsTabs(() => {
   if (picking) picked()
@@ -189,12 +188,15 @@ $("disconnect").onclick = () => {
   return connectionAction(() => action("disconnect"), "Disconnecting…")
 }
 
-// A pairing link works only once. Keep it until the connection succeeds, so that it can be tried again.
+// A link works only once. Keep it until the connection succeeds, so that it can be tried again.
 function askForLink(id = "") {
   menu.hidePopover()
   if ($("connection").hidden) $("connectionTab").click()
   renewing = id
   // Voxpane can't use security keys on Linux yet.
+  $("linkLabel").textContent = latest.windows ? "Gatepane" : "Link from Gatepane"
+  $("linkHint").hidden = latest.windows
+  $("linkHint").textContent = `Get a link on ${gatepane()}/account.`
   if (!$("link").value && latest.windows) $("link").value = gatepane()
   linkChanged()
   open("link")
@@ -206,10 +208,9 @@ function linkChanged(reason = "") {
   $("linkError").textContent = reason
   $("link").toggleAttribute("aria-invalid", !!reason)
   const button = $("submitLink") as HTMLButtonElement
-  const parsed = access($("link").value)
-  const login = "login" in parsed && parsed.login
   button.disabled = !$("link").value.trim()
-  button.replaceChildren(...(login ? [icon("yubikey"), "Log in with YubiKey"] : ["Connect"]))
+  const parsed = access($("link").value)
+  button.replaceChildren(...("key" in parsed && parsed.key && latest?.windows ? [icon("yubikey"), "Log in with YubiKey"] : ["Connect"]))
 }
 $("link").oninput = () => linkChanged()
 $("link").onkeydown = e => { if (e.key === "Enter") return pair() }
@@ -221,12 +222,13 @@ $("paste").onclick = async () => {
 async function pair(accepted?: string) {
   const parsed = access($("link").value)
   if ("error" in parsed) return linkChanged(parsed.error)
+  if (parsed.key && !latest.windows) return linkChanged("Voxpane can’t use a YubiKey on Linux yet. Paste a link from Gatepane.")
   if (connecting) return
   connecting = true
   linkChanged()
   const id = renewing, name = profileOf(id)?.name ?? parsed.host
   showWaiting($("pairStage"), name, "server", [{ label: "Cancel", quiet: true, run: () => action("cancelConnect") }],
-    parsed.login ? "Confirm with your YubiKey" : "")
+    parsed.key ? "Confirm with your YubiKey" : "")
   open("stage")
   let connected = false, failure = ""
   try {
@@ -239,11 +241,11 @@ async function pair(accepted?: string) {
   await refresh()
   if (connected) {
     $("link").value = ""
-    if (parsed.login) localStorage.setItem("gatepane", parsed.host)
+    localStorage.setItem("gatepane", parsed.host)
     linkChanged()
     // Only Windows can keep a remote connection.
     if (!latest.windows) return $("currentTab").click()
-    $("newName").value = id || !parsed.login ? name : host(latest)
+    $("newName").value = id ? name : host(latest)
     open("save")
     if (id) await remember()
   } else if (latest.pairing) {

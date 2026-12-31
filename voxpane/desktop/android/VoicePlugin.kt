@@ -261,20 +261,11 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         }
     }
 
-    @Command
-    fun clipboardText(invoke: Invoke) {
-        host.runOnUiThread {
-            val clip = host.getSystemService(ClipboardManager::class.java)?.primaryClip
-            val item = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-            invoke.resolve(JSObject().put("text", item?.text?.toString().orEmpty()))
-        }
-    }
-
     // Google Play services show the camera, so the app needs no permission for it.
     @Command
     fun scan(invoke: Invoke) {
         host.runOnUiThread {
-            val unavailable = "The scanner isn’t available. Paste the link instead."
+            val unavailable = "The scanner isn’t available. Log in with your YubiKey instead."
             try {
                 val options = GmsBarcodeScannerOptions.Builder()
                     .setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
