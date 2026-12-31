@@ -24,22 +24,21 @@ h1 { font-size: 24px; overflow-wrap: anywhere }
 p, footer, label { color: #bec4d7; line-height: 1.5; overflow-wrap: anywhere }
 .icons { position: absolute }
 #startup { margin: 0 auto; height: 100%; position: relative }
-#startup, #pairing, #naming { background: radial-gradient(ellipse 300px 270px at 50% 36%, #30224e, #1c1a2b 52%, #101218) }
+#startup, #pairing { background: radial-gradient(ellipse 300px 270px at 50% 36%, #30224e, #1c1a2b 52%, #101218) }
 #startupSettings { position: absolute; top: 5px; right: max(9px, env(safe-area-inset-right)); background: transparent;
   display: grid; place-items: center; width: 48px; height: 48px; color: #a4eff0 }
 #startupSettings svg { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
 /* The message stays in the middle, everything to tap is within reach of the thumb. */
 .connectView { max-width: 440px; margin-inline: auto; padding-bottom: max(24px, env(safe-area-inset-bottom)) }
 #stageView { height: 100%; padding-top: 56px; overflow-y: auto }
-#pairing, #naming { display: flex; flex-direction: column }
-:is(#pairing, #naming) .connectView { flex: 1; width: 100%; padding-bottom: 0 }
+#pairing { display: flex; flex-direction: column }
+#pairing .connectView { flex: 1; width: 100%; padding-bottom: 0 }
 #pairing header { min-height: 56px }
 .connectView .message { flex: 1 0 auto; justify-content: center; gap: 26px }
 .connectView h1 { font-size: 24px; letter-spacing: -.4px }
 .connectView .logo { width: 92px; height: 92px; stroke: none; filter: drop-shadow(0 0 26px #b987ff55) }
 .connectView [role=alert]:not(.message) { color: #ffba73 }
 .connectView .message[role=alert] { color: inherit; font-size: inherit }
-#naming .profiles { width: 100% }
 #address { width: 100%; text-align: left; font-size: 14px }
 #address input { display: block; width: 100%; margin-top: 6px }
 .choices button { min-height: 54px; border-radius: 17px; font-size: 16px; font-weight: 600; background: #2a3140 }
@@ -99,13 +98,11 @@ section.settings-page { margin-top: 6px; min-height: calc(100% - 6px); padding-b
 #currentProfile strong { font-size: 18px }
 #currentProfile:not(:has(~ #defaultPicker[hidden])) { border-bottom: 0; border-radius: 19px 19px 0 0 }
 #defaultPicker .modelCards { border-top: 0 }
-#switchProfile, #storageSheet { padding-top: 20px }
-#switchList, #newStorages { overflow-y: auto; background: #222734 }
+#switchProfile { padding-top: 20px }
+#switchList { overflow-y: auto; background: #222734 }
 /* Names are edited in place, within the row of their connection. */
 .profile input { flex: 1; min-width: 0; padding: 0; background: none; outline: none; font-weight: 600 }
 label.profile { color: inherit }
-.profile[role=radio]:not([aria-checked=true]) .symbol:last-child { visibility: hidden }
-.profile[aria-checked=true] .symbol:last-child { color: #a4eff0 }
 .settings-page button:enabled:active { background: #283744 }
 input[type=checkbox] { vertical-align: middle; min-height: 0; width: 18px; height: 18px }
 select { width: 100%; margin-top: 6px }
@@ -117,7 +114,6 @@ select { width: 100%; margin-top: 6px }
 #profileEditor { margin: 0 auto; height: 100dvh; max-height: 100dvh; overflow-y: auto; border-radius: 0; background: #101218;
   padding: calc(max(32px, env(safe-area-inset-top)) + 6px) 18px max(32px, env(safe-area-inset-bottom)) }
 #profileEditor > * { flex: none }
-#editStorage { margin-top: 13px }
 #profileStatus, #switchStatus { font-size: 14px; color: #bec4d7; overflow-wrap: anywhere }
 #profileStatus, #switchStatus { color: #a4eff0 }
 :is(#profileStatus, #switchStatus).error { color: #ffb1b1 }

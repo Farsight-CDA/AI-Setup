@@ -95,11 +95,6 @@ impl Sessions {
         self.save()
     }
 
-    #[cfg(target_os = "android")]
-    pub fn disable(&mut self) {
-        self.file = None;
-    }
-
     pub fn save(&self) -> Result<()> {
         let Some(file) = &self.file else {
             return Ok(());

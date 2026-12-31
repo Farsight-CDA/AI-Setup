@@ -57,19 +57,6 @@
         <div id="logIn" class="choices"></div>
       </div>
     </section>
-    <section id="naming" class="settings-page" hidden>
-      <div class="connectView">
-        <div class="message">
-          <h1>Connected</h1>
-          <div class="profiles">
-            <label class="profile"><svg aria-hidden="true"><use href="#server"/></svg><input id="newName" aria-label="Name" maxlength="64" enterkeyhint="done" autocomplete="off"></label>
-            <button id="newStorage" class="profile" aria-haspopup="dialog"></button>
-          </div>
-          <p id="saveError" role="alert"></p>
-        </div>
-        <div class="choices"><button id="saveNew" class="primary">Done</button></div>
-      </div>
-    </section>
     <section id="preferences" class="settings-page" hidden>
       <header id="settingsHeader"><h1>Settings</h1><button id="done">Done</button></header>
       <div id="currentProfile" class="profiles"></div>
@@ -177,7 +164,6 @@
       <h1 id="profileTitle"></h1>
     </header>
     <div class="profiles"><label class="profile"><svg aria-hidden="true"><use href="#server"/></svg><input id="editName" aria-label="Name" maxlength="64" enterkeyhint="done" autocomplete="off"></label></div>
-    <div id="editStorage" class="profiles" role="radiogroup" aria-label="Protection"></div>
     <div id="profileStatus" role="status"></div>
     <button id="forget"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18m-15 0 1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7"/></svg>Remove</button>
   </dialog>
@@ -185,9 +171,6 @@
     <div id="switchList" class="profiles"></div>
     <div id="switchStatus" role="status"></div>
     <button id="switchAdd"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>Add connection</button>
-  </dialog>
-  <dialog id="storageSheet" class="settings-page" aria-label="Protection">
-    <div id="newStorages" class="profiles" role="radiogroup" aria-label="Protection"></div>
   </dialog>
   <dialog id="removeProfile" aria-labelledby="removeTitle">
     <h2 id="removeTitle">Remove connection?</h2>

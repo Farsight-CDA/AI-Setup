@@ -21,9 +21,7 @@ sed -i -E 's/compileSdk = 36$/compileSdk = 37/;s/targetSdk = 37$/targetSdk = 36/
 sed -i '/com.yubico.yubikit:fido-android-ui:/d' "$gradle"
 if ! grep -q androidx.biometric "$gradle"; then
   sed -i '/^dependencies {/a\
-    implementation("androidx.biometric:biometric:1.1.0")\
-    implementation("androidx.credentials:credentials:1.6.0")\
-    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")' "$gradle"
+    implementation("androidx.biometric:biometric:1.1.0")' "$gradle"
 fi
 if ! grep -q play-services-code-scanner "$gradle"; then
   sed -i '/^dependencies {/a\

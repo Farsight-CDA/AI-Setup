@@ -2,7 +2,8 @@
 
 ## Decisions
 
-- One version for the whole repository, in `/version.json`.
+- One version for the whole repository, in `/version.json`. Betas like `0.17.3-beta.1` are pre-releases on GitHub, so that they come
+  with the same signature and don't become the latest release.
 - Voxpane only works with the devbox. Its image contains the plugin and gives it the version.
 - App and plugin need the same minor version. Other combinations aren't supported.
 - Each answer keeps its own state of the files, so older answers keep showing what they showed.
@@ -17,6 +18,8 @@
 - Nobody approves by voice. What OpenCode asks can only be allowed once, because "always" would change its rules for good.
 - Voxpane only connects through Gatepane, with a security key, or with a QR code from its website. The same as a link is only for Linux.
 - The login at Gatepane is sealed together with the token for OpenCode, so there is only one thing to unlock.
+- On Android, only the device unlock protects a saved login. A YubiKey or passkey there would ask for the same as logging in again.
+  Without it, there is no connection, so none exists only until the app ends.
 
 ## Open
 

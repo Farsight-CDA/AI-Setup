@@ -283,11 +283,11 @@ impl Connection {
                     .await?;
                 return Ok(Value::Null);
             }
-            "profiles" | "protect" | "forget" => {
+            "profiles" | "rename" | "forget" => {
                 let action = match op {
-                    "protect" => "change",
                     "forget" => "remove",
-                    _ => "list",
+                    "profiles" => "list",
+                    _ => op,
                 };
                 let id = input["id"].as_str().unwrap_or_default();
                 if op != "profiles" {
@@ -300,20 +300,12 @@ impl Connection {
                     .run_mobile_plugin_async(
                         "profile",
                         json!({
-                            "action":action,"id":id,"name":input["name"],"mode":input["mode"],
-                            "active":id == self.profile
+                            "action":action,"id":id,"name":input["name"]
                         }),
                     )
                     .await?;
-                if op == "forget" || (op == "protect" && input["mode"] == "session") {
-                    if id == self.profile {
-                        self.sessions.disable();
-                    }
-                    sessions::forget(app, id)?;
-                } else if op == "protect" && id == self.profile {
-                    self.sessions.enable(app, id)?;
-                }
                 if op == "forget" {
+                    sessions::forget(app, id)?;
                     cache::forget(app, id);
                     if id == self.profile {
                         *self = Self::default();
@@ -348,7 +340,6 @@ impl Connection {
                             "profile",
                             json!({
                                 "action":"pair","id":id,"server":server,"token":token.as_str(),
-                                "mode":input["mode"].as_str().unwrap_or("session"),
                                 "name":name
                             }),
                         )
@@ -402,22 +393,13 @@ impl Connection {
                 let listening_model =
                     available.listener(settings["listeningModel"].as_str().unwrap_or_default());
                 settings["listeningModel"] = json!(listening_model);
-                let saved = catalog["profiles"]
-                    .as_array()
-                    .context("Missing profiles")?
-                    .iter()
-                    .any(|p| {
-                        p["id"] == profile
-                            && matches!(p["mode"].as_str(), Some("device" | "passkey" | "yubikey"))
-                    });
                 // The saved list can't be read with the new credentials of a pairing.
                 let renewed = op == "pair";
-                let mut sessions =
-                    sessions::Sessions::load(app, &profile, &token, saved && !renewed)?;
+                let mut sessions = sessions::Sessions::load(app, &profile, &token, !renewed)?;
                 if renewed && profile == self.profile {
                     sessions.ids = self.sessions.ids.clone();
                 }
-                if renewed && saved {
+                if renewed {
                     sessions.enable(app, &profile)?;
                 }
                 settings["open"] = json!(sessions.ids);
@@ -435,7 +417,7 @@ impl Connection {
                 follow(app, Some(gate));
                 return Ok(
                     json!({"server":self.server,"models":self.catalog.models,"settings":settings,
-                    "id":self.profile,"profiles":catalog["profiles"],"warning":catalog["warning"]}),
+                    "id":self.profile,"profiles":catalog["profiles"]}),
                 );
             }
             _ => {}

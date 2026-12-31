@@ -5,7 +5,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 pub const APP: &str = env!("VOXPANE_VERSION");
-pub const RELEASES: &str = "https://github.com/Farsight-CDA/AI-Setup/releases/latest";
+// Not only the latest one, because the devbox can have a beta.
+pub const RELEASES: &str = "https://github.com/Farsight-CDA/AI-Setup/releases";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Versions {
@@ -13,7 +14,7 @@ pub struct Versions {
     // Early plugins can't tell their version.
     pub plugin: Option<String>,
     pub older: &'static str,
-    // Only the patch version differs. The user may connect anyway.
+    // Only the patch version or the beta differs. The user may connect anyway.
     pub compatible: bool,
 }
 
@@ -34,9 +35,14 @@ impl std::fmt::Display for Mismatch {
 }
 impl std::error::Error for Mismatch {}
 
-fn parse(version: &str) -> Option<[u64; 3]> {
+/// Like `0.12.3`, or `0.12.3-beta.1`, which comes before it.
+fn parse(version: &str) -> Option<[u64; 4]> {
+    let (version, beta) = match version.split_once("-beta.") {
+        Some((version, beta)) => (version, beta.parse().ok()?),
+        None => (version, u64::MAX),
+    };
     let mut parts = version.split('.').map(|p| p.parse().ok());
-    let parsed = [parts.next()??, parts.next()??, parts.next()??];
+    let parsed = [parts.next()??, parts.next()??, parts.next()??, beta];
     parts.next().is_none().then_some(parsed)
 }
 
@@ -99,6 +105,14 @@ mod tests {
         assert_eq!(check("0.9.9"), Some(("plugin", false)));
         assert_eq!(check("1.12.3"), Some(("app", false)));
         assert_eq!(check("next"), Some(("plugin", false)));
+        assert_eq!(check("0.12.3-beta.2"), Some(("plugin", true)));
+        assert_eq!(check("0.12.4-beta.1"), Some(("app", true)));
+        assert_eq!(check("0.13.0-beta.1"), Some(("app", false)));
+        let beta = |plugin: &str| compare("0.12.3-beta.2", Some(plugin.into())).map(|v| v.older);
+        assert_eq!(beta("0.12.3-beta.2"), None);
+        assert_eq!(beta("0.12.3-beta.10"), Some("app"));
+        assert_eq!(beta("0.12.3"), Some("app"));
+        assert_eq!(beta("0.12.2"), Some("plugin"));
         let unknown = compare("0.12.3", None).unwrap();
         assert_eq!((unknown.older, unknown.compatible), ("plugin", false));
     }

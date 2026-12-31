@@ -36,7 +36,6 @@ import com.yubico.yubikit.fido.client.PinRequiredClientError
 import com.yubico.yubikit.fido.client.WebAuthnClient
 import com.yubico.yubikit.fido.client.clientdata.ClientDataProvider
 import com.yubico.yubikit.fido.webauthn.AuthenticatorAssertionResponse
-import com.yubico.yubikit.fido.webauthn.PublicKeyCredentialCreationOptions
 import com.yubico.yubikit.fido.webauthn.PublicKeyCredentialRequestOptions
 import com.yubico.yubikit.fido.webauthn.SerializationType
 import kotlinx.coroutines.CancellationException
@@ -60,29 +59,12 @@ private fun unpack(value: Any): Any = when (value) {
 private fun options(obj: JSONObject): Map<String, Any> =
     obj.keys().asSequence().associateWith { unpack(obj.get(it)) }
 
-// Keep the same WebAuthn origin, credential and PRF inputs across both transports.
 internal class SecurityKey(
     private val client: Ctap2Client,
     private val pin: CharArray?,
     private val command: CommandState,
     private val progress: (String) -> Unit
 ) {
-    fun request(request: String, register: Boolean): String {
-        progress(if (register) "Registering" else "Verifying")
-        val obj = JSONObject(request)
-        val data = JSONObject().put("type", if (register) "webauthn.create" else "webauthn.get")
-            .put("challenge", obj.getString("challenge")).put("origin", "https://$RP")
-        val provider = ClientDataProvider.fromClientDataJson(data.toString().toByteArray())
-        val result = if (register) {
-            client.makeCredential(provider, PublicKeyCredentialCreationOptions.fromMap(options(obj)),
-                RP, pin, null, command)
-        } else {
-            client.getAssertion(provider, PublicKeyCredentialRequestOptions.fromMap(options(obj)),
-                RP, pin, command)
-        }
-        return JSONObject(result.toMap(SerializationType.JSON)).toString()
-    }
-
     /** What Gatepane checks. Without a PIN, touching the key is enough. */
     fun sign(wanted: JSONObject): JSONObject {
         progress("Verifying")
