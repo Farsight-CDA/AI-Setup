@@ -66,15 +66,8 @@ export interface Service {
   id: string;
   title: string;
   description: string;
-  package: string;
-  key: string;
   key_found: boolean;
   actions: Action[];
-}
-
-export interface Setup {
-  packages: { name: string; title: string; actions: Action[] }[];
-  keys: string[];
 }
 
 export interface Secret {

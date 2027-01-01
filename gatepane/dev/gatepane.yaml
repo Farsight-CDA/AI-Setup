@@ -22,9 +22,10 @@ devboxes:
     title: Bob
     listen: 127.0.0.1:8444
 
-# The keys of services, which the AI never gets. The management chooses one of these names for each service.
-service_keys:
-  Lexware API: ../run/keys/Lexware API
+# Each name enables the package of the same name. The AI never gets the key.
+services:
+  lexware:
+    key_file: ../run/keys/Lexware API
 
 # What the AI gets itself, if the management allows it or a person approved it. Bitwarden and Vaultwarden work as well:
 # vaultwarden:

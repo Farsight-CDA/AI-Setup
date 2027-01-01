@@ -556,7 +556,6 @@ pub fn take(shelf: std.sync.Mutex<Store>, keep: u64) -> Option<(Entry, gatepane.
         let found: Option<(Entry, gatepane.live.Service)> = .None
         for i in 0..s.entries.len() {
             if found is .None && s.entries[i].state is .Sending && !s.entries[i].taken {
-                // Removing a service cancels its requests, so it's there.
                 let .Some(at) = s.live.find(s.entries[i].service) else { continue }
                 s.entries[i].taken = true
                 found = .Some((s.entries[i].clone(), s.live.services[at].clone()))
@@ -584,7 +583,7 @@ pub fn service_for(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config,
     shelf.with { mut s =>
         let found: Option<gatepane.live.Service> = .None
         for service in s.live.services {
-            if config.packages[service.package].find_host(host) is .Some(_) { found = .Some(service.clone()) }
+            if config.services[service.index].package.find_host(host) is .Some(_) { found = .Some(service.clone()) }
         }
         found
     }
@@ -594,45 +593,20 @@ pub fn service_named(shelf: std.sync.Mutex<Store>, id: str) -> Option<gatepane.l
     shelf.with { mut s => if s.live.find(id) is .Some(i) { Option.Some(s.live.services[i].clone()) } else { Option.None } }
 }
 
-/// Saves a new or changed service, cancels its waiting requests, and gives what's stored now.
-pub fn put_service(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, move service: gatepane.live.Service, fresh: bool) -> gatepane.live.Service
+/// Saves permissions, cancels waiting requests and returns the previous settings for the log.
+pub fn put_service(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, service: gatepane.live.Service) -> gatepane.live.Service
     needs { std.sys.Fs, std.sys.Clock } fails { gatepane.data.Invalid }
 {
     let now = std.sys.Clock.now()
     let wall = std.sys.Clock.wall()
     shelf.with { mut s =>
-        let next = service.clone()
+        let before = s.live.services[service.index].clone()
         let services = s.live.services.clone()
-        if fresh {
-            if s.live.find(next.id) is .Some(_) { fail gatepane.data.Invalid { message: "${config.packages[next.package].title} was already added." } }
-            services.push(next.clone())
-        } else {
-            let .Some(i) = s.live.find(next.id) else { fail gatepane.data.Invalid { message: "Somebody removed this service." } }
-            services[i] = next.clone()
-        }
-        s.live.check_overlap(config, next)?
+        services[service.index].chosen = service.chosen.clone()
         gatepane.live.save(config, services)?
         s.live.services = services
         s.rules += 1
-        s.cancel({ e => e.secret is .None && e.service == next.id }, now, wall, config.keep_seconds)
-        next
-    }
-}
-
-/// Removes a service and cancels its waiting requests. False means there was none.
-pub fn remove_service(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, id: str) -> bool
-    needs { std.sys.Fs, std.sys.Clock } fails { gatepane.data.Invalid }
-{
-    let now = std.sys.Clock.now()
-    let wall = std.sys.Clock.wall()
-    shelf.with { mut s =>
-        if s.live.find(id) is .None { return false }
-        let services = s.live.services.clone()
-        services.retain { other => other.id != id }
-        gatepane.live.save(config, services)?
-        s.live.services = services
-        s.rules += 1
-        s.cancel({ e => e.secret is .None && e.service == id }, now, wall, config.keep_seconds)
-        true
+        s.cancel({ e => e.secret is .None && e.service == service.id }, now, wall, config.keep_seconds)
+        before
     }
 }

@@ -177,9 +177,9 @@ priv fn full_entry(app: gatepane.app.App, e: gatepane.store.Entry) -> FullEntry 
     let headers: Vec<Vec<str>> = []
     for h in e.message.headers { headers.push([h.name.clone(), h.value.clone()]) }
     let details = ""
-    for package in app.config.packages {
-        if package.name != e.service { continue }
-        for action in package.actions { if action.name == e.action { details = action.details.clone() } }
+    for service in app.config.services {
+        if service.package.name != e.service { continue }
+        for action in service.package.actions { if action.name == e.action { details = action.details.clone() } }
     }
     FullEntry {
         id: e.id.clone(),

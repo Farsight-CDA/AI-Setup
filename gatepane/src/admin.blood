@@ -16,8 +16,6 @@ priv struct ServiceDetail {
     id: str,
     title: str,
     description: str,
-    package: str,
-    key: str,
     /// Whether the configuration has this key.
     key_found: bool,
     actions: Vec<Action>,
@@ -26,13 +24,6 @@ priv struct ServiceDetail {
 @derive(std.Json)
 priv struct ServiceList {
     services: Vec<ServiceDetail>,
-}
-
-@derive(std.Json)
-priv struct PackageInfo {
-    name: str,
-    title: str,
-    actions: Vec<Action>,
 }
 
 @derive(std.Json)
@@ -71,13 +62,6 @@ priv struct NewLink {
     until: str,
 }
 
-@derive(std.Json)
-priv struct Setup {
-    packages: Vec<PackageInfo>,
-    /// Only their names.
-    keys: Vec<str>,
-}
-
 priv fn not_found() -> gatepane.app.Own { gatepane.app.own_error(404, "not_found", "There's nothing with this name.") }
 
 priv fn invalid(fault: gatepane.data.Invalid) -> gatepane.app.Own { gatepane.app.own_error(400, "refused", fault.message) }
@@ -85,21 +69,19 @@ priv fn invalid(fault: gatepane.data.Invalid) -> gatepane.app.Own { gatepane.app
 priv fn actions_of(package: gatepane.packages.Package, chosen: Vec<gatepane.rules.Then>) -> Vec<Action> {
     let out: Vec<Action> = []
     for i in 0..package.actions.len() {
-        let then = if i < chosen.len() { chosen[i].name() } else { "deny" }
+        let then = chosen[i].name()
         out.push(Action { name: package.actions[i].name.clone(), text: package.actions[i].text.clone(), details: package.actions[i].details.clone(), reads: package.actions[i].reads(), then })
     }
     out
 }
 
 priv fn detail(app: gatepane.app.App, s: gatepane.live.Service) -> ServiceDetail {
-    let package = app.config.packages[s.package]
+    let package = app.config.services[s.index].package
     ServiceDetail {
         id: s.id.clone(),
         title: package.title.clone(),
         description: package.description.clone(),
-        package: package.name.clone(),
-        key: s.key.clone(),
-        key_found: app.config.key_named(s.key) is .Some(_),
+        key_found: app.config.services[s.index].key is .Some(_),
         actions: actions_of(package, s.chosen),
     }
 }
@@ -108,14 +90,6 @@ priv fn list(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>)
     let out = ServiceList { services: [] }
     let services = shelf.with { mut s => s.live.services.clone() }
     for s in services { out.services.push(detail(app, s)) }
-    gatepane.app.own_json(200, std.json.encode(out))
-}
-
-/// What the forms offer: packages and the names of the keys, never the keys themselves.
-priv fn setup(app: gatepane.app.App) -> gatepane.app.Own {
-    let out = Setup { packages: [], keys: [] }
-    for p in app.config.packages { out.packages.push(PackageInfo { name: p.name.clone(), title: p.title.clone(), actions: actions_of(p, []) }) }
-    for k in app.config.service_keys { out.keys.push(k.name.clone()) }
     gatepane.app.own_json(200, std.json.encode(out))
 }
 
@@ -191,32 +165,19 @@ priv fn invite(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store
     gatepane.app.own_json(201, std.json.encode(NewLink { url: "${app.config.public_url}/setup#$token", until }))
 }
 
-/// What changed, in words, for the log.
-priv fn changes(app: gatepane.app.App, old: Option<gatepane.live.Service>, new: gatepane.live.Service) -> Vec<str> {
-    let out: Vec<str> = []
-    let package = app.config.packages[new.package]
-    for i in 0..package.actions.len() {
-        let before = if old is .Some(o) { o.chosen[i].name() } else { "deny" }
-        if before != new.chosen[i].name() { out.push("${package.actions[i].name}: $before -> ${new.chosen[i].name()}") }
-    }
-    let key = if old is .Some(o) { o.key.clone() } else { "" }
-    if key != new.key { out.push("key: $key -> ${new.key}") }
-    out
-}
-
-priv fn put(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, old: Option<gatepane.live.Service>, data: std.bytes.Bytes) -> gatepane.app.Own
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Dns } fails { gatepane.data.Invalid }
+priv fn put(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, move service: gatepane.live.Service, data: std.bytes.Bytes) -> gatepane.app.Own
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { gatepane.data.Invalid }
 {
     let v = gatepane.data.parse_json(data.view_of())?
-    let next = gatepane.live.read_service(app.config, v)?
-    gatepane.live.check_names(app.config, next, v)?
-    if old is .Some(o) {
-        if o.package != next.package { fail gatepane.data.Invalid { message: "A service can't change its package." } }
+    let package = app.config.services[service.index].package
+    service.chosen = gatepane.live.read_choices(package, v)?
+    let old = gatepane.store.put_service(shelf, app.config, service)?
+    for i in 0..package.actions.len() {
+        let before = old.chosen[i].name()
+        let after = service.chosen[i].name()
+        if before != after { gatepane.app.log_change(who, "${service.id}: ${package.actions[i].name}: $before -> $after") }
     }
-    if app.config.key_named(next.key) is .None { fail gatepane.data.Invalid { message: "There is no key ${next.key}." } }
-    let stored = gatepane.store.put_service(shelf, app.config, move next, old is .None)?
-    for change in changes(app, old, stored) { gatepane.app.log_change(who, "${stored.id}: $change") }
-    gatepane.app.own_json(if old is .Some(_) { 200 } else { 201 }, std.json.encode(detail(app, stored)))
+    gatepane.app.own_json(200, std.json.encode(detail(app, service)))
 }
 
 /// Everything below `/api/manage`, with `rest` as the parts after it.
@@ -230,7 +191,6 @@ pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>
     if reading {
         if count == 1 {
             match what {
-                "setup" => return setup(app),
                 "secrets" => return list_secrets(app, shelf),
                 "people" => return list_people(app, shelf),
                 "services" => return list(app, shelf),
@@ -243,15 +203,9 @@ pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>
     try {
         if count == 1 && what == "secrets" && req.method == "PUT" { return put_secrets(app, shelf, who, data)? }
         if count == 3 && what == "people" && rest[2] == "link" && req.method == "POST" { return invite(app, shelf, who, rest[1])? }
-        if count == 1 && what == "services" && req.method == "POST" { return put(app, shelf, who, .None, data)? }
-        if count == 2 && what == "services" {
-            let .Some(old) = gatepane.store.service_named(shelf, rest[1]) else { return not_found() }
-            if req.method == "PUT" { return put(app, shelf, who, .Some(old), data)? }
-            if req.method == "DELETE" {
-                if !gatepane.store.remove_service(shelf, app.config, old.id)? { return not_found() }
-                gatepane.app.log_change(who, "${old.id}: removed")
-                return gatepane.app.Own { status: 204 }
-            }
+        if count == 2 && what == "services" && req.method == "PUT" {
+            let .Some(service) = gatepane.store.service_named(shelf, rest[1]) else { return not_found() }
+            return put(app, shelf, who, service.clone(), data)?
         }
         not_found()
     } catch { fault => invalid(fault) }

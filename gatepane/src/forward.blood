@@ -118,10 +118,10 @@ pub fn relay_reply(mut up: gatepane.conn.Conn, mut client: gatepane.conn.Conn, r
 pub fn send_approved(app: gatepane.app.App, entry: gatepane.store.Entry, service: gatepane.live.Service) -> gatepane.store.Answer
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { Failure }
 {
-    let package = app.config.packages[service.package]
+    let package = app.config.services[service.index].package
     let .Some(at) = package.find_host(entry.host) else { fail .NotSent }
-    let .Some(key) = app.config.key_named(service.key) else { fail .NotSent }
-    let c = connect(app, app.config.packages[service.package].hosts[at].name, 443)?
+    let .Some(key) = app.config.services[service.index].key else { fail .NotSent }
+    let c = connect(app, package.hosts[at].name, 443)?
     defer c.close()
     let size = entry.message.body.len()
     let framing: gatepane.wire.Framing = if size == 0 { .None } else { .Length { bytes: size } }

@@ -1,14 +1,11 @@
-/// What admins change while Gatepane runs: which services there are, and what's allowed.
-/// It's saved in `services.json`, with the names of the keys only.
+/// Management chooses permissions for the services in gatepane.yaml.
 namespace gatepane.live
 
 pub struct Service {
-    /// The name of its package, for the AI and in URLs.
+    /// The package name, for URLs and matching saved permissions across restarts.
     pub id: str,
-    /// Position in the configuration's packages.
-    pub package: u64,
-    /// The key's name in the configuration.
-    pub key: str,
+    /// Position in Config.services for this run.
+    pub index: u64,
     /// One per action of the package.
     pub chosen: Vec<gatepane.rules.Then>,
 }
@@ -17,8 +14,6 @@ pub struct Live {
     pub services: Vec<Service>,
 }
 
-pub fn Live.empty() -> Live { Live { services: [] } }
-
 priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
 
 pub fn Live.find(l: Live, id: str) -> Option<u64> {
@@ -26,54 +21,40 @@ pub fn Live.find(l: Live, id: str) -> Option<u64> {
     .None
 }
 
-/// Reads a service from the website or the saved file. Its key may be missing.
-pub fn read_service(config: gatepane.config.Config, v: std.json.Value) -> Service fails { gatepane.data.Invalid } {
-    gatepane.data.only(v, ["package", "key", "actions"], "The service")?
-    let name = gatepane.data.need_text(v, "package", "The service")?
-    let found: Option<u64> = .None
-    for i in 0..config.packages.len() { if config.packages[i].name == name { found = .Some(i) } }
-    let .Some(package) = found else { fail bad("There is no package $name.") }
-    let actions = gatepane.data.map_at(v, "actions")
+/// Missing actions are blocked, including those added by an update.
+priv fn choices(package: gatepane.packages.Package, actions: std.json.Value) -> Vec<gatepane.rules.Then> fails { gatepane.data.Invalid } {
+    if !actions.is_object() { fail bad("actions has to be a map.") }
     let chosen: Vec<gatepane.rules.Then> = []
-    for action in config.packages[package].actions {
-        let .Some(then) = gatepane.rules.then_of(gatepane.data.text_or(actions, action.name, "deny")) else { fail bad("${action.name} has to be allow, approval, yubikey or deny.") }
+    for action in package.actions {
+        let level = if actions.get_view(action.name) is .Some(value) { value.as_str() ?? "" } else { "deny" }
+        let .Some(then) = gatepane.rules.then_of(level) else { fail bad("${action.name} has to be allow, approval, yubikey or deny.") }
         chosen.push(then)
     }
-    Service {
-        id: name,
-        package,
-        key: gatepane.data.need_text(v, "key", "The service")?,
-        chosen,
-    }
+    chosen
 }
 
-/// Refuses names that `read_service` passes over, so that people get what they see on the website.
-pub fn check_names(config: gatepane.config.Config, s: Service, v: std.json.Value) fails { gatepane.data.Invalid } {
-    let actions: Vec<str> = []
-    for action in config.packages[s.package].actions { actions.push(action.name.clone()) }
-    for name in gatepane.data.names_of(gatepane.data.map_at(v, "actions")) {
-        if !actions.contains(name) { fail bad("The package has no action $name.") }
-    }
+priv fn action_names(package: gatepane.packages.Package) -> Vec<str> {
+    let names: Vec<str> = []
+    for action in package.actions { names.push(action.name.clone()) }
+    names
 }
 
-/// Refuses two services for the same host, since it would be unclear which key counts.
-pub fn Live.check_overlap(l: Live, config: gatepane.config.Config, s: Service) fails { gatepane.data.Invalid } {
-    for other in l.services {
-        let shared = false
-        for h in config.packages[s.package].hosts { if config.packages[other.package].find_host(h.name) is .Some(_) { shared = true } }
-        if other.id != s.id && shared { fail bad("${config.packages[other.package].title} has the same address.") }
-    }
+/// The URL identifies the service. Refuse stale action names from an old page.
+pub fn read_choices(package: gatepane.packages.Package, v: std.json.Value) -> Vec<gatepane.rules.Then> fails { gatepane.data.Invalid } {
+    gatepane.data.only(v, ["actions"], "The body")?
+    let .Some(actions) = v.get_view("actions") else { fail bad("The body needs actions.") }
+    gatepane.data.only(actions, action_names(package), "actions")?
+    choices(package, actions)?
 }
 
 priv fn to_json(config: gatepane.config.Config, s: Service) -> std.json.Value {
-    let package = config.packages[s.package]
+    let package = config.services[s.index].package
     let actions = std.json.object()
     for i in 0..package.actions.len() {
         if !(s.chosen[i] is .Deny) { actions.push(package.actions[i].name.clone(), gatepane.data.text(s.chosen[i].name())) }
     }
     let out = std.json.object()
     out.push("package", gatepane.data.text(package.name))
-    out.push("key", gatepane.data.text(s.key))
     out.push("actions", actions.finish())
     out.finish()
 }
@@ -86,26 +67,40 @@ pub fn save(config: gatepane.config.Config, services: Vec<Service>) needs { std.
     let out = std.json.object()
     out.push("services", gatepane.data.list(move items))
     let path = file_of(config)
-    std.sys.Fs.write(path, std.bytes.of_str("${out.finish().encode()}\n")) catch { _ => fail bad("$path can't be written.") }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str("${out.finish().encode()}\n")) catch { _ => fail bad("$path can't be written.") }
 }
 
-/// Reads the saved services. Actions that no longer exist are dropped.
+/// Only configuration enables a service. Old files also contain a key name, which has no effect.
 pub fn load(config: gatepane.config.Config) -> Live needs { std.sys.Fs } fails { gatepane.data.Invalid } {
-    let live = Live.empty()
+    let live = Live { services: [] }
+    for i in 0..config.services.len() {
+        let package = config.services[i].package
+        let chosen = choices(package, std.json.object().finish())?
+        live.services.push(Service { id: package.name.clone(), index: i, chosen })
+    }
     let path = file_of(config)
     if !(std.sys.Fs.exists(path) catch { _ => fail bad("$path can't be read.") }) { return live }
     let v = gatepane.data.read_json(path)?
     gatepane.data.only(v, ["services"], path)?
-    let items: Vec<std.json.Value> = []
-    if v.get_view("services") is .Some(.List { items: found }) { for item in found.view_of() { items.push(item.clone()) } }
-    for item in items {
-        let s: Service = match (try read_service(config, item)) {
-            .Ok(found) => found.clone(),
-            .Err(fault) => fail bad("$path: ${fault.message}"),
+    let .Some(.List { items }) = v.get_view("services") else { fail bad("$path needs a list of services.") }
+    let seen: Vec<str> = []
+    let obsolete = false
+    for item in items.view_of() {
+        gatepane.data.only(item, ["package", "key", "actions"], path)?
+        let name = gatepane.data.need_text(item, "package", path)?
+        if seen.contains(name) { fail bad("$path has $name twice.") }
+        seen.push(name.clone())
+        let .Some(i) = live.find(name) else {
+            obsolete = true
+            continue
         }
-        if live.find(s.id) is .Some(_) { fail bad("$path has ${s.id} twice.") }
-        live.check_overlap(config, s) catch { fault => fail bad("$path, ${s.id}: ${fault.message}") }
-        live.services.push(s)
+        let package = config.services[i].package
+        let actions = gatepane.data.map_at(item, "actions")
+        live.services[i].chosen = choices(package, actions) catch { fault => fail bad("$path, $name: ${fault.message}") }
+        let names = action_names(package)
+        for saved in gatepane.data.names_of(actions) { if !names.contains(saved) { obsolete = true } }
     }
+    // A removed service or action must start blocked if it is added again later.
+    if obsolete { save(config, live.services)? }
     live
 }

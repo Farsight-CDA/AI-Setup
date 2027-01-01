@@ -1,11 +1,11 @@
 import { call, choice, el, fail, keyRows, logo, main, messageOf, send, time, visible } from "./common.js";
-import type { Action, NewLink, Person, Secret, Service, Setup, Then } from "./types.js";
+import type { Action, NewLink, Person, Secret, Service, Then } from "./types.js";
 
 const CHOICES: [Then, string][] = [["allow", "Allow"], ["approval", "Tap"], ["yubikey", "YubiKey"], ["deny", "Block"]];
 const API = "/api/manage";
 const id = location.pathname.match(/^\/manage\/services\/([a-z0-9-]+)$/)?.[1];
 
-const heading = (title: string, text: string, ...more: (Node | string)[]) => el("div", { class: "head" }, el("div", {}, el("h1", {}, title), el("p", { class: "quiet" }, text)), ...more);
+const heading = (title: string, text: string) => el("div", { class: "head" }, el("div", {}, el("h1", {}, title), el("p", { class: "quiet" }, text)));
 const back = () => el("a", { class: "quiet small", href: "/manage" }, "← Services");
 
 const rule = (name: string, text: string, small: string, then: Then, problem = "") => el("div", { class: "row" },
@@ -33,15 +33,15 @@ function settings(save: (data: FormData) => Promise<unknown>, ...parts: (Node | 
 // All services
 
 async function loadServices() {
-  const [{ services }, { packages }] = await Promise.all([call<{ services: Service[] }>(`${API}/services`), call<Setup>(`${API}/setup`)]);
+  const { services } = await call<{ services: Service[] }>(`${API}/services`);
   document.title = "Services – Gatepane";
   const count = (service: Service, ...then: Then[]) => service.actions.filter((a) => then.includes(a.then)).length;
   main.replaceChildren(
-    heading("Services", "What the AI can reach through Gatepane, in every devbox.", packages.length > services.length ? el("a", { class: "button go", href: "/manage/services/new" }, "Add service") : ""),
+    heading("Services", "What the AI can reach through Gatepane, in every devbox."),
     ...services.map((s) => el("a", { class: "card", href: `/manage/services/${s.id}` }, el("div", { class: "head" }, logo(s.title, true),
       el("div", {}, el("b", {}, s.title), el("p", { class: "quiet small" }, s.description)),
       s.key_found ? el("span", { class: "quiet small" }, `${count(s, "allow")} allowed, ${count(s, "approval", "yubikey")} ask, ${count(s, "deny")} blocked`) : el("span", { class: "bad small" }, "Key missing")))));
-  if (!services.length) main.append(el("p", { class: "quiet" }, "There are none yet. Add one, and the AI can use it."));
+  if (!services.length) main.append(el("p", { class: "quiet" }, "No services are configured in gatepane.yaml."));
 }
 
 // One service
@@ -51,43 +51,16 @@ const rules = (actions: Action[]) => [{ title: "View", reads: true }, { title: "
   .filter(({ some }) => some.length)
   .flatMap(({ title, some }) => [el("p", { class: "group" }, title), el("div", { class: "rows" }, ...some.map((a) => rule(`action:${a.name}`, a.text, a.details, a.then)))]);
 
-function removeRow(service: Service) {
-  const problem = el("small", { class: "bad", role: "alert" });
-  const remove: HTMLButtonElement = el("button", { type: "button", class: "button small bad", onclick: async () => {
-    remove.disabled = true;
-    try { await send("DELETE", `${API}/services/${service.id}`, {}); location.href = "/manage"; } catch (error) { problem.textContent = messageOf(error); remove.disabled = false; }
-  } }, "Remove");
-  return el("div", { class: "row" }, el("div", {}, `Remove ${service.title}`, el("small", {}, "The AI can't use it anymore, and waiting requests end."), problem), remove);
-}
-
 async function loadService() {
-  const [setup, service, { services }] = await Promise.all([call<Setup>(`${API}/setup`), id === "new" ? null : call<Service>(`${API}/services/${id}`), call<{ services: Service[] }>(`${API}/services`)]);
-  const packages = setup.packages.filter((p) => !services.some((s) => s.package === p.name));
-  if (!service && !packages.length) { location.href = "/manage"; return; }
-  const title = service?.title ?? "Add a service";
+  const { title, actions, key_found } = await call<Service>(`${API}/services/${id}`);
   document.title = `${title} – Gatepane`;
-
-  const list = el("div", { class: "wide" }, ...rules((service ?? packages[0]).actions));
-  list.style.padding = "0";
-  const kind: HTMLSelectElement = el("select", { "aria-label": "Service", onchange: () => list.replaceChildren(...rules(packages.find((p) => p.name === kind.value)!.actions)) }, ...packages.map((p) => el("option", { value: p.name }, p.title)));
-  const option = (key: string, text = key) => el("option", { value: key, selected: key === service?.key }, text);
-  const missing = service && !service.key_found;
-  const key = el("select", { name: "key", required: true, "aria-label": "Key" }, ...(service ? [] : [option("", "Choose a key")]), ...(missing ? [option(service.key)] : []), ...setup.keys.map((name) => option(name)));
-
-  main.replaceChildren(settings(async (data) => {
-    const actions: Record<string, FormDataEntryValue> = {};
-    for (const [name, value] of data) if (name.startsWith("action:")) actions[name.slice(7)] = value;
-    const body = { package: service?.package ?? kind.value, key: data.get("key"), actions };
-    await send(service ? "PUT" : "POST", service ? `${API}/services/${id}` : `${API}/services`, body);
-    if (!service) location.href = "/manage";
-  },
+  main.replaceChildren(settings((data) => send("PUT", `${API}/services/${id}`, {
+    actions: Object.fromEntries(actions.map(({ name }) => [name, data.get(`action:${name}`)])),
+  }),
   back(),
-  service ? el("div", { class: "head" }, logo(title, true), el("div", {}, el("h1", {}, title), el("p", { class: "quiet" }, "Applies to every devbox. Saving cancels its waiting requests, and the AI has to ask again."))) : heading(title, "Nothing is allowed until you choose it.", kind),
-  list,
-  el("p", { class: "group" }, "Settings"),
-  el("div", { class: "rows" },
-    el("div", { class: "row" }, el("div", {}, "Key", el("small", { class: missing ? "bad" : "quiet" }, missing ? "This key isn't in Gatepane's configuration." : "Gatepane adds it, and the AI never gets it.")), key),
-    service ? removeRow(service) : "")));
+  el("div", { class: "head" }, logo(title, true), el("div", {}, el("h1", {}, title), el("p", { class: "quiet" }, "Applies to every devbox. Saving cancels its waiting requests, and the AI has to ask again."))),
+  key_found ? "" : el("p", { class: "bad" }, "The service key is missing. Requests are blocked until the key file is restored and Gatepane restarts."),
+  ...rules(actions)));
 }
 
 // Secrets

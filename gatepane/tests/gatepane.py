@@ -88,7 +88,7 @@ class Gatepane:
 
     def __init__(self, folder: pathlib.Path, config: dict, packages: dict | None = None,
                  services: list[dict] | None = None, keys: dict[str, str] | None = None, https_port: int = 0):
-        """`packages` come on top of the ones in the repository and in `tests/packages`, `services` are what admins saved before."""
+        """`keys` enables packages, `services` holds previously saved permissions, `packages` adds test packages."""
         self.folder = folder
         self.https_port, self.other_port, self.web_port, self.metrics_port = https_port or free_port(), free_port(), free_port(), free_port()
         self.url = f"http://localhost:{self.web_port}"
@@ -101,13 +101,14 @@ class Gatepane:
         for name, package in (packages or {}).items():
             write_package(folder / "packages" / name, package)
         (folder / "web").symlink_to(ROOT / "web")
-        (folder / "data" / "services.json").write_text(json.dumps({"services": services or []}))
+        if services is not None:
+            (folder / "data" / "services.json").write_text(json.dumps({"services": services}))
         config = {
             "public_url": self.url,
             "ca": make_authority(folder),
             "devboxes": {"alice": {"title": "Alice", "listen": f"127.0.0.1:{self.https_port}", "url": "https://code-alice.example"}, "bob": {"listen": f"127.0.0.1:{self.other_port}"}},
             "listen": {"web": f"lo:{self.web_port}", "metrics": f"lo:{self.metrics_port}"},
-            "service_keys": {name: f"keys/{name}" for name in keys or {}},
+            "services": {name: {"key_file": f"keys/{name}"} for name in keys or {}},
             **config,
         }
         self.config_path = folder / "gatepane.yaml"

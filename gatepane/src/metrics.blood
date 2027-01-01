@@ -65,7 +65,7 @@ priv fn render(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store
             let n: u64 = 0
             for id in asked { if id == service.id { n += 1 } }
             waiting.push(Count { labels: "service=${quoted(service.id)}", value: n })
-            keys.push(Count { labels: "service=${quoted(service.id)}", value: if app.config.key_named(service.key) is .Some(_) { 1 } else { 0 } })
+            keys.push(Count { labels: "service=${quoted(service.id)}", value: if app.config.services[service.index].key is .Some(_) { 1 } else { 0 } })
         }
         let out = ""
         write(mut out, "gatepane_requests_total", "counter", "Requests of the AI. Without a service, they were for a host that is none.", s.counts.requests)

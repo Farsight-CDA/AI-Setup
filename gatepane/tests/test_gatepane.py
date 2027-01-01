@@ -5,6 +5,7 @@ import itertools
 import json
 import pathlib
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -14,7 +15,7 @@ from urllib.parse import quote
 from fake_api import FakeApi
 from fake_vault import FakeVault, login, secret
 from fake_key import FakeKey, encode
-from gatepane import Gatepane, free_port, read_answer
+from gatepane import BIN, Gatepane, free_port, read_answer
 
 HOST = "api.invoices.example"
 OPEN = "open.example"
@@ -41,11 +42,11 @@ OPEN_PACKAGE = {
         "all": {"text": "Do everything else", "routes": {"ANY /v1/**": {"query": "any", "body": "any"}}},
     },
 }
-KEYS = {"key": KEY, "other_key": OTHER_KEY}
+KEYS = {"invoices": KEY, "open": OTHER_KEY}
 
 
-def service(package: str, actions: dict, key="key") -> dict:
-    return {"package": package, "key": key, "actions": actions}
+def service(package: str, actions: dict) -> dict:
+    return {"package": package, "actions": actions}
 
 
 SERVICES = [
@@ -65,14 +66,15 @@ def configuration(api: FakeApi, **more) -> dict:
 class Case(unittest.TestCase):
     more: dict = {}
     packages: dict = {"open": OPEN_PACKAGE}
-    services: list[dict] = SERVICES
+    services: list[dict] | None = SERVICES
+    keys = KEYS
 
     @classmethod
     def setUpClass(cls):
         cls.folder = pathlib.Path(tempfile.mkdtemp(prefix="gatepane-test-"))
         cls.api = FakeApi(cls.folder, [KEY, OTHER_KEY])
         # The certificate is for one host, the second service uses its own.
-        cls.gate = Gatepane(cls.folder, cls.configure(configuration(cls.api, **cls.more)), cls.packages, cls.services, KEYS)
+        cls.gate = Gatepane(cls.folder, cls.configure(configuration(cls.api, **cls.more)), cls.packages, cls.services, cls.keys)
 
     @classmethod
     def configure(cls, config: dict) -> dict:
@@ -379,6 +381,7 @@ class Approval(Case):
 class Packages(Case):
     """The package of Lexware. `service_unreachable` means that a request would have been sent."""
 
+    keys = {"lexware": KEY}
     services = [service("lexware", {"documents.view": "allow", "documents.draft": "allow", "invoices.finalize": "approval", "receipts.upload": "allow"})]
 
     @classmethod
@@ -403,23 +406,15 @@ class Packages(Case):
 
 
 class Management(Case):
-    """The management changes services while Gatepane runs."""
-
-    services: list[dict] = []
+    """The management changes only permissions while Gatepane runs."""
 
     def setUp(self):
         super().setUp()
-        for s in self.gate.admin("GET", "/services").json["services"]:
-            self.assertEqual(self.gate.admin("DELETE", f"/services/{s['id']}", {}).status, 204)
-        self.current = service("invoices", ACTIONS)
-        self.assertEqual(self.gate.admin("POST", "/services", self.current).status, 201)
+        self.put(actions=ACTIONS)
 
     def put(self, status=200, id="invoices", **more):
-        body = {**self.current, **more}
-        answer = self.gate.admin("PUT", f"/services/{id}", body)
+        answer = self.gate.admin("PUT", f"/services/{id}", more)
         self.assertEqual(answer.status, status, answer)
-        if status == 200:
-            self.current = body
         return answer
 
     def saved(self) -> list[dict]:
@@ -427,11 +422,10 @@ class Management(Case):
 
     def test_changes_cancel_waiting_requests(self):
         body = {**INVOICE, "title": "Waiting"}
-        self.assertEqual(self.gate.admin("POST", "/services", service("open", {"raw": "approval", "all": "allow"})).status, 201)
         other = self.ask("/v1/raw", host=OPEN)["id"]
         yubikey, deny = {**ACTIONS, "invoices.finalize": "yubikey"}, {**ACTIONS, "invoices.finalize": "deny"}
         # Any change counts, even one that has nothing to do with the request.
-        for change in ({"actions": yubikey}, {"actions": ACTIONS}, {"key": "other_key"}, {"actions": {**ACTIONS, "search": "deny"}}, {"actions": deny}):
+        for change in ({"actions": yubikey}, {"actions": ACTIONS}, {"actions": {**ACTIONS, "search": "deny"}}, {"actions": deny}):
             with self.subTest(change):
                 id = self.ask(body=body)["id"]
                 self.put(**change)
@@ -448,7 +442,7 @@ class Management(Case):
 
         self.put(actions=ACTIONS)
         id = self.ask(body=body)["id"]
-        self.assertEqual(self.gate.admin("DELETE", "/services/invoices", {}).status, 204)
+        self.put(actions={})
         self.assertEqual(self.gate.wait(id).json["decision"], "cancelled")
         self.assertEqual(self.api.received, [])
 
@@ -466,21 +460,97 @@ class Management(Case):
         self.refused(answer, 403, "rules_changed")
         self.assertEqual(self.gate.person("GET", "/api/requests?state=waiting").json["requests"], [])
 
-    def test_adding_and_removing(self):
-        self.assertEqual(self.gate.call("GET", "/v1/contacts").status, 200)
-        self.assertEqual([s["name"] for s in self.gate.agent("GET", "/services").json["services"]], ["invoices"])
-        self.put(key="other_key")
-        self.api.received.clear()
-        self.assertEqual(self.gate.call("GET", "/v1/contacts").status, 200)
-        self.assertEqual(dict(self.api.received[0]["headers"])["Authorization"], f"Bearer {OTHER_KEY}")
+    def test_only_actions_can_change(self):
+        self.assertEqual(self.gate.admin("GET", "/setup").status, 404)
+        self.assertEqual(self.gate.admin("POST", "/services", service("lexware", {})).status, 404)
+        self.assertEqual(self.gate.admin("DELETE", "/services/invoices", {}).status, 404)
+        self.put(404, id="lexware", actions={})
+        for body in ({}, {"actions": None}, {"actions": []}, {"actions": {"unknown": "allow"}},
+                     {"actions": {"search": "yes"}}, {"actions": {"search": False}},
+                     {"key": "open", "actions": ACTIONS}, {"package": "open", "actions": ACTIONS}):
+            with self.subTest(body):
+                self.put(400, **body)
+        self.assertNotIn("key", self.gate.admin("GET", "/services/invoices").json)
+        self.assertEqual(self.saved(), SERVICES)
         with self.gate.connect() as open_before:
-            self.assertEqual(self.gate.admin("DELETE", "/services/invoices", {}).status, 204)
-            self.api.received.clear()
+            self.put(actions={})
             open_before.sendall(f"GET /v1/contacts HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
             self.refused(read_answer(open_before), 403, "denied_by_rule")
+        self.assertEqual(self.saved(), [service("invoices", {}), SERVICES[1]])
+
+
+class Configuration(Case):
+    services = None
+
+    def test_permissions_follow_package_names(self):
+        path = self.folder / "data" / "services.json"
+        self.assertFalse(path.exists())
+        services = self.gate.admin("GET", "/services").json["services"]
+        self.assertEqual([s["id"] for s in services], ["invoices", "open"])
+        self.assertTrue(all(a["then"] == "deny" for s in services for a in s["actions"]))
+        self.refused(self.gate.call("GET", "/v1/contacts"), 403, "denied_by_rule")
+        # A legacy key name cannot override the deployment, even after changing the order.
+        self.gate.stop()
+        old = service("invoices", {"contacts.view": "allow", "retired": "allow"})
+        path.write_text(json.dumps({"services": [{**old, "key": "open"}, service("lexware", {"contacts.view": "allow"})]}))
+        config = json.loads(self.gate.config_path.read_text())
+        config["services"] = dict(reversed(config["services"].items()))
+        self.gate.config_path.write_text(json.dumps(config))
+        self.gate.start()
+        self.assertEqual([s["name"] for s in self.gate.agent("GET", "/services").json["services"]], ["open", "invoices"])
+        self.assertEqual(self.gate.admin("GET", "/services/lexware").status, 404)
+        self.refused(self.gate.call("POST", FINALIZE, INVOICE), 403, "denied_by_rule")
+        self.assertEqual(self.gate.call("GET", "/v1/contacts").status, 200)
+        self.assertEqual(dict(self.api.received[-1]["headers"])["Authorization"], f"Bearer {KEY}")
+        self.assertEqual(json.loads(path.read_text())["services"], [service("open", {}), service("invoices", {"contacts.view": "allow"})])
+        self.gate.stop()
+        (self.folder / "keys" / "invoices").write_text(OTHER_KEY)
+        self.gate.start()
+        self.assertEqual(self.gate.call("GET", "/v1/contacts").status, 200)
+        self.assertEqual(dict(self.api.received[-1]["headers"])["Authorization"], f"Bearer {OTHER_KEY}")
+        self.gate.stop()
+        self.gate.config_path.write_text(json.dumps({**config, "services": {}}))
+        self.gate.start()
         self.assertEqual(self.gate.agent("GET", "/services").json["services"], [])
-        self.assertEqual(self.gate.admin("DELETE", "/services/invoices", {}).status, 404)
-        self.assertEqual(self.saved(), [])
+        self.assertEqual(self.gate.admin("GET", "/services").json["services"], [])
+        self.gate.stop()
+        self.gate.config_path.write_text(json.dumps(config))
+        self.gate.start()
+        self.api.received.clear()
+        self.refused(self.gate.call("GET", "/v1/contacts"), 403, "denied_by_rule")
+
+    def test_invalid_configuration(self):
+        config = json.loads(self.gate.config_path.read_text())
+        invalid = self.folder / "invalid.yaml"
+        shutil.copytree(self.folder / "packages" / "invoices", self.folder / "packages" / "duplicate")
+        entry = {"key_file": "keys/invoices"}
+        for changes, error in (
+            ({"service_keys": {}}, "services.<package>.key_file"),
+            ({"services": None}, "map"),
+            ({"services": []}, "map"),
+            ({"services": {"unknown": entry}}, "unknown"),
+            ({"services": {"../invoices": entry}}, "name"),
+            ({"services": {"invoices": {}}}, "key_file"),
+            ({"services": {"invoices": {"key_file": ""}}}, "empty"),
+            ({"services": {"invoices": {**entry, "key": "open"}}}, "unknown setting"),
+            ({"services": {"invoices": entry, "duplicate": entry}}, HOST),
+        ):
+            with self.subTest(changes):
+                invalid.write_text(json.dumps({**config, **changes}))
+                result = subprocess.run([BIN, "link", invalid, self.folder], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+
+
+class MissingKey(Case):
+    more = {"services": {"invoices": {"key_file": "missing"}, "open": {"key_file": "keys/open"}}}
+
+    def test_missing_key_blocks_just_its_service(self):
+        self.assertFalse(self.gate.admin("GET", "/services/invoices").json["key_found"])
+        self.assertTrue(self.gate.admin("GET", "/services/open").json["key_found"])
+        self.refused(self.gate.call("GET", "/v1/contacts"), 503, "key_missing")
+        self.refused(self.gate.call("POST", FINALIZE, INVOICE), 503, "key_missing")
+        self.ask("/v1/raw", host=OPEN)
 
 
 class Secrets(Case):

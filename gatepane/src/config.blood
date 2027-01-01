@@ -21,6 +21,12 @@ pub struct Devbox {
     pub url: str,
 }
 
+/// A package enabled by the deployment. A missing key file leaves only this service unavailable.
+pub struct Service {
+    pub package: gatepane.packages.Package,
+    pub key: Option<gatepane.keys.Key>,
+}
+
 pub struct Config {
     pub public_url: str,
     pub agent_host: str,
@@ -38,11 +44,9 @@ pub struct Config {
     /// How long a request waits for a decision, and how long results are kept, in seconds.
     pub approval_seconds: u64,
     pub keep_seconds: u64,
-    /// The keys of the services. The AI never gets them.
-    pub service_keys: Vec<gatepane.keys.Key>,
+    pub services: Vec<Service>,
     /// Where the secrets are that the AI gets after an approval.
     pub ai_secrets: Vec<gatepane.sources.Source>,
-    pub packages: Vec<gatepane.packages.Package>,
     pub upstreams: Vec<Upstream>,
 }
 
@@ -64,6 +68,31 @@ priv fn read_secret(path: str) -> str needs { std.sys.Fs } fails { gatepane.data
         if b < 33 || b > 126 { fail bad("$path contains characters that can't be sent.") }
     }
     secret
+}
+
+priv fn read_services(v: std.json.Value, base: str, dir: str, agent_host: str) -> Vec<Service> needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+    if !v.is_object() { fail bad("services has to be a map.") }
+    let services: Vec<Service> = []
+    let hosts: Vec<str> = [agent_host.clone()]
+    for name in gatepane.data.names_of(v) {
+        let entry = gatepane.data.map_at(v, name)
+        let place = "services.$name"
+        gatepane.data.only(entry, ["key_file"], place)?
+        let file = gatepane.data.need_text(entry, "key_file", place)?
+        if std.text.trim(file).is_empty() { fail bad("$place.key_file can't be empty.") }
+        let package = gatepane.packages.load(dir, name)?
+        for host in package.hosts {
+            if hosts.contains(host.name) { fail bad("$place uses ${host.name}, which is already in use.") }
+            hosts.push(host.name.clone())
+        }
+        let path = std.path.join(base, file)
+        let key: Option<gatepane.keys.Key> = .None
+        if std.sys.Fs.exists(path) catch { _ => fail bad("$path can't be read.") } {
+            key = .Some(gatepane.keys.Key.new(read_secret(path)?))
+        }
+        services.push(Service { package, key })
+    }
+    services
 }
 
 /// Reads the devboxes. Two in the same network couldn't be told apart: with root, one could take the other's address.
@@ -106,15 +135,15 @@ pub fn interface_of(place: str) -> Option<str> {
 pub fn load(path: str, parts: str) -> Config needs { std.sys.Fs } fails { gatepane.data.Invalid } {
     let v = gatepane.data.read_yaml(path)?
     let base = std.path.parent(path) ?? "."
-    gatepane.data.only(v, ["public_url", "agent_host", "listen", "ca", "data_dir", "devboxes", "approval_seconds", "keep_seconds", "service_keys", "ai_secrets", "upstreams"], "The configuration")?
+    if v.get_view("service_keys") is .Some(_) { fail bad("Replace service_keys with services.<package>.key_file in $path.") }
+    gatepane.data.only(v, ["public_url", "agent_host", "listen", "ca", "data_dir", "devboxes", "approval_seconds", "keep_seconds", "services", "ai_secrets", "upstreams"], "The configuration")?
     let listen = gatepane.data.map_at(v, "listen")
     gatepane.data.only(listen, ["web", "metrics"], "listen")?
 
-    let service_keys: Vec<gatepane.keys.Key> = []
-    let wanted = gatepane.data.map_at(v, "service_keys")
-    for name in gatepane.data.names_of(wanted) {
-        let file = gatepane.data.need_text(wanted, name, "service_keys")?
-        service_keys.push(gatepane.keys.Key.new(name, read_secret(std.path.join(base, file))?))
+    let agent_host = gatepane.data.text_or(v, "agent_host", "gatepane.internal")
+    let services: Vec<Service> = []
+    if v.get_view("services") is .Some(wanted) {
+        services = read_services(wanted, base, std.path.join(parts, "packages"), agent_host)?
     }
 
     let ai_secrets: Vec<gatepane.sources.Source> = []
@@ -140,7 +169,7 @@ pub fn load(path: str, parts: str) -> Config needs { std.sys.Fs } fails { gatepa
     if !public_url.starts_with("https://") && !public_url.starts_with("http://localhost") { fail bad("public_url has to start with https://.") }
     Config {
         public_url,
-        agent_host: gatepane.data.text_or(v, "agent_host", "gatepane.internal"),
+        agent_host,
         devboxes,
         web_listen: gatepane.data.text_or(listen, "web", "127.0.0.1:8081"),
         metrics_listen: gatepane.data.field_text(listen, "metrics"),
@@ -150,16 +179,10 @@ pub fn load(path: str, parts: str) -> Config needs { std.sys.Fs } fails { gatepa
         web_dir: std.path.join(parts, "web"),
         approval_seconds: seconds_at(v, "approval_seconds", 28_800)?,
         keep_seconds: seconds_at(v, "keep_seconds", 3_600)?,
-        service_keys,
+        services,
         ai_secrets,
-        packages: gatepane.packages.load(std.path.join(parts, "packages"))?,
         upstreams,
     }
-}
-
-pub fn Config.key_named(c: Config, name: str) -> Option<gatepane.keys.Key> {
-    for k in c.service_keys { if k.name == name { return .Some(k.clone()) } }
-    .None
 }
 
 pub fn Config.devbox_named(c: Config, name: str) -> Option<Devbox> {

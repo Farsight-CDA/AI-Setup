@@ -81,9 +81,9 @@ priv fn open_app(path: str, parts: str) -> gatepane.app.App
     let ca = gatepane.authority.open(config.ca_certificate, config.ca_key)?
     std.sys.Fs.make_dir_all(config.data_dir) catch { _ => fail bad("${config.data_dir} can't be created.") }
     let identities: Vec<Vec<gatepane.app.Identity>> = []
-    for package in config.packages {
+    for service in config.services {
         let own: Vec<gatepane.app.Identity> = []
-        for host in package.hosts {
+        for host in service.package.hosts {
             let (chain_pem, key_pem) = gatepane.authority.issue(ca, host.name)?
             own.push(gatepane.app.Identity { chain_pem, key_pem })
         }
@@ -145,7 +145,6 @@ priv fn run(path: str, parts: str)
     needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } fails { gatepane.data.Invalid }
 {
     let app = open_app(path, parts)?
-    let live = gatepane.live.load(app.config)?
     let levels = gatepane.secrets.load(app.config)?
     let people = gatepane.people.load(app.config)?
     let doors = Vec.new_linear<std.os.Fd>()
@@ -154,6 +153,9 @@ priv fn run(path: str, parts: str)
     let web = listen(app.config.web_listen)?
     errdefer std.sys.Net.close_quiet(move web)
     let metrics: Option<std.os.Fd> = if app.config.metrics_listen is .Some(place) { .Some(listen(place)?) } else { .None }
+    errdefer if move metrics is .Some(listener) { std.sys.Net.close_quiet(move listener) }
+    // Loading permissions can retire obsolete entries. First make sure we can start.
+    let live = gatepane.live.load(app.config)?
     let shelf = std.sync.Mutex.new(gatepane.store.Store.new(move live, move levels, move people))
     let free = std.tasks.Tasks.carrier_limit() - WEB_WORKERS - SENDERS - METRICS_WORKERS - 8
     // Each devbox has its own, so that none can take them from the others.

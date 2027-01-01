@@ -47,12 +47,6 @@ priv fn named_host(req: gatepane.wire.Request) -> Option<str> {
     if (try tls.ServerName.parse(host)) is .Err(_) { .None } else { .Some(host) }
 }
 
-/// How the log and the metrics call a host: like its package, or not at all if it's none of ours.
-priv fn label_of(app: gatepane.app.App, host: str) -> str {
-    for package in app.config.packages { if package.find_host(host) is .Some(_) { return package.name.clone() } }
-    ""
-}
-
 /// Everything that makes a request to a service ambiguous before any rule is looked at.
 priv fn check_shape(req: gatepane.wire.Request) fails { gatepane.data.Invalid } {
     for b in std.bytes.of_str(req.method) {
@@ -123,12 +117,11 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
 {
     let rules = gatepane.store.rules(shelf)
     let .Some(service) = gatepane.store.service_for(shelf, app.config, name) else {
-        gatepane.metrics.log(shelf, who, label_of(app, name), req.method, req.target, "denied:service", 403)
+        gatepane.metrics.log(shelf, who, "", req.method, req.target, "denied:service", 403)
         say_last(mut c, gatepane.app.own_error(403, "denied_by_rule", "$name isn't available in Gatepane. Tell the user if you need it."), req.method)
         return .Over
     }
-    let index = service.package
-    let package = app.config.packages[index]
+    let package = app.config.services[service.index].package
     let at = package.find_host(name) ?? 0
     let host = package.hosts[at]
     let title = package.title.clone()
@@ -204,7 +197,7 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
     let .Some((chosen, approval, summary)) = passed else { return .Over }
     let action = package.actions[chosen].name.clone()
     let headers = gatepane.forward.clean_headers(req.headers, package, host)
-    let .Some(key) = app.config.key_named(service.key) else {
+    let .Some(key) = app.config.services[service.index].key else {
         gatepane.metrics.log(shelf, who, service.id, req.method, req.target, "no_key:$action", 503)
         say_last(mut c, gatepane.app.own_error(503, "key_missing", "Gatepane has no key for $title at the moment. Tell the user, whoever manages Gatepane has to look at it."), req.method)
         return .Over
@@ -251,7 +244,7 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
         }
     }
 
-    let up: gatepane.conn.Conn = match (try gatepane.forward.connect(app, app.config.packages[index].hosts[at].name, 443)) {
+    let up: gatepane.conn.Conn = match (try gatepane.forward.connect(app, host.name, 443)) {
         .Ok(opened) => opened,
         .Err(_) => {
             gatepane.metrics.log(shelf, who, service.id, req.method, req.target, "allow:$action", 502)
@@ -300,13 +293,9 @@ priv fn certificates(app: gatepane.app.App) -> Vec<tls.ServerIdentity> fails { t
     let out = Vec.new_linear<tls.ServerIdentity>()
     errdefer Vec.drain_with(move out) { move identity => identity.key.wipe() }
     out.push_linear(tls.ServerIdentity.from_pem(app.agent_identity.chain_pem, app.agent_identity.key_pem, [app.config.agent_host.clone()])?)
-    let seen: Vec<str> = []
-    for i in 0..app.config.packages.len() {
-        let hosts = app.config.packages[i].hosts
+    for i in 0..app.config.services.len() {
+        let hosts = app.config.services[i].package.hosts
         for k in 0..hosts.len() {
-            // Several packages may have the same host, but only one of them can be a service.
-            if seen.contains(hosts[k].name) { continue }
-            seen.push(hosts[k].name.clone())
             out.push_linear(tls.ServerIdentity.from_pem(app.identities[i][k].chain_pem, app.identities[i][k].key_pem, [hosts[k].name.clone()])?)
         }
     }

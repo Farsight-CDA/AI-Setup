@@ -11,7 +11,7 @@ for name in "keys/Lexware API" "secrets/Example Database" "secrets/Example Mailb
 done
 [ -s run/ca.pem ] && [ -s run/ca.key ] || openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 3650 \
   -subj "/CN=Gatepane CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" -keyout run/ca.key -out run/ca.pem
-# The services to start with. Later changes from the website stay.
+# Example permissions for development. Later changes from the website stay.
 [ -s run/services.json ] || cp dev/services.json run/services.json
 
 (cd web && npm ci && npm run build)

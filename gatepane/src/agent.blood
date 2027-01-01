@@ -103,12 +103,11 @@ pub fn invalid_structure(problems: Vec<gatepane.schema.Problem>) -> gatepane.app
     out
 }
 
-priv fn list_services(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>) -> gatepane.app.Own {
+priv fn list_services(app: gatepane.app.App) -> gatepane.app.Own {
     let lines: Vec<ServiceLine> = []
-    let services = shelf.with { mut s => s.live.services.clone() }
-    for s in services {
-        let package = app.config.packages[s.package]
-        lines.push(ServiceLine { name: s.id.clone(), hosts: package.host_names(), description: package.description.clone() })
+    for service in app.config.services {
+        let package = service.package
+        lines.push(ServiceLine { name: package.name.clone(), hosts: package.host_names(), description: package.description.clone() })
     }
     gatepane.app.own_json(200, std.json.encode(ServiceList { services: lines }))
 }
@@ -117,7 +116,7 @@ priv fn describe_service(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.s
     let services = shelf.with { mut s => s.live.services.clone() }
     for s in services {
         if s.id != name { continue }
-        let package = app.config.packages[s.package]
+        let package = app.config.services[s.index].package
         let allowed: Vec<str> = []
         let needs_approval: Vec<str> = []
         for i in 0..package.actions.len() {
@@ -300,7 +299,7 @@ pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>
     let count = parts.len()
     if count == 2 && parts[1] == "services" {
         if !reading { return .Some(wrong_method()) }
-        return .Some(list_services(app, shelf))
+        return .Some(list_services(app))
     }
     if count == 3 && parts[1] == "services" {
         if !reading { return .Some(wrong_method()) }

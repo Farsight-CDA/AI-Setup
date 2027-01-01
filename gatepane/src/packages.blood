@@ -206,9 +206,11 @@ priv fn is_plain(name: str, more: str) -> bool {
     !name.is_empty()
 }
 
-priv fn read_package(dir: str, name: str) -> Package needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+/// Read only packages the deployment enables. Validate the folder name before using it as a path.
+pub fn load(root: str, name: str) -> Package needs { std.sys.Fs } fails { gatepane.data.Invalid } {
     let place = "package $name"
     if !is_plain(name, "-") || name == "new" || name == "secrets" { fail bad("$place can't have this name. It may only contain a-z, 0-9 and -.") }
+    let dir = std.path.join(root, name)
     // A file in the wrong place would be missing without anybody noticing.
     let expected: Vec<str> = ["service.yaml", "actions", "README.md"]
     for file in std.sys.Fs.list(dir) catch { _ => fail bad("$dir can't be read.") } {
@@ -246,15 +248,4 @@ priv fn read_package(dir: str, name: str) -> Package needs { std.sys.Fs } fails 
         strip: gatepane.data.texts_at(v, "strip"),
         actions,
     }
-}
-
-/// Reads all packages in `dir`, sorted by name.
-pub fn load(dir: str) -> Vec<Package> needs { std.sys.Fs } fails { gatepane.data.Invalid } {
-    let out: Vec<Package> = []
-    for file in std.sys.Fs.list(dir) catch { _ => fail bad("$dir can't be read.") } {
-        if file.name.starts_with(".") { continue }
-        out.push(read_package(std.path.join(dir, file.name), file.name)?)
-    }
-    if out.is_empty() { fail bad("There are no packages in $dir.") }
-    out
 }

@@ -1,12 +1,11 @@
-/// The keys of the services, as named in the configuration. They're read once at the start and only ever go to a service.
+/// Service keys are read once at the start and only ever go to their service.
 namespace gatepane.keys
 
 pub struct Key {
-    pub name: str,
     priv value: str,
 }
 
-pub fn Key.new(name: str, value: str) -> Key { Key { name: name.clone(), value: value.clone() } }
+pub fn Key.new(value: str) -> Key { Key { value: value.clone() } }
 
 /// The header that authenticates a request to the service. The only way to read a key.
 pub fn Key.header_for(k: Key, host: gatepane.packages.Host) -> gatepane.wire.Header { host.header_with(k.value) }
