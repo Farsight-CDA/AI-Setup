@@ -343,7 +343,7 @@ fn settings_hwnd(app: &AppHandle) -> Result<isize> {
     Ok(window.hwnd()?.0 as isize)
 }
 
-/// Returns false if the user cancelled.
+/// Returns false on cancellation or when the saved passkey could not be used.
 pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
     let config = app.state::<Connections>();
     let _guard = config
@@ -405,28 +405,40 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
     #[cfg(windows)]
     if op == "remember" {
         let hwnd = settings_hwnd(app)?;
-        let (server, token) = {
+        let (id, server, token) = {
             let s = state(app);
             (
+                s.connection.id.clone(),
                 s.connection.server.clone().context("No connection")?,
                 s.connection.token.clone().context("Pair first")?,
             )
         };
+        let label = crate::profiles::name(input_name, &server)?;
+        let path = config.slot(&id)?;
+        let known = profiles.get(&id).is_ok();
+        let reuse = known && value["replacePasskey"] != true;
+        let previous = reuse.then(|| path.clone());
         let vault = tauri::async_runtime::spawn_blocking(move || {
-            crate::vault::Vault::seal(&crate::passkey::Windows(hwnd), &server, &token)
+            crate::vault::Vault::seal(
+                &crate::passkey::Windows(hwnd),
+                &server,
+                &token,
+                previous.as_deref(),
+            )
         })
-        .await??;
+        .await?;
+        // Only offer a replacement for a failed passkey attempt, never for a write error.
+        let vault = match vault {
+            Err(error) if reuse => {
+                eprintln!("Cannot reuse the saved passkey: {error}");
+                return Ok(false);
+            }
+            other => other?,
+        };
         {
             let mut s = state(app);
             ensure!(s.connection.active, "Connection expired");
-            let id = s.connection.id.clone();
-            let label = crate::profiles::name(
-                input_name,
-                s.connection.server.as_deref().unwrap_or("Remote"),
-            )?;
-            let path = config.slot(&id)?;
             // A new link for a saved connection only replaces its credentials.
-            let known = profiles.get(&id).is_ok();
             if known {
                 profiles.rename(&id, &label)?;
             } else {
@@ -505,8 +517,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
                 #[cfg(windows)]
                 "select" => {
                     let hwnd = settings_hwnd(app)?;
-                    let vault: crate::vault::Vault =
-                        serde_json::from_slice(&fs::read(config.slot(id)?)?)?;
+                    let vault = crate::vault::Vault::load(&config.slot(id)?)?;
                     tauri::async_runtime::spawn_blocking(move || {
                         vault.open(&crate::passkey::Windows(hwnd))
                     })

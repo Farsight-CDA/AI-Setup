@@ -4,6 +4,7 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use zeroize::Zeroizing;
 
 pub trait PasskeyProvider {
@@ -29,6 +30,10 @@ fn random<const N: usize>() -> Result<[u8; N]> {
 }
 
 impl Vault {
+    pub fn load(path: &Path) -> Result<Self> {
+        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    }
+
     fn key(&self, provider: &impl PasskeyProvider) -> Result<aead::LessSafeKey> {
         ensure!((1..=1024).contains(&self.id.len()), "Invalid credential ID");
         let secret = provider.derive(&self.id, &self.salt)?;
@@ -38,9 +43,19 @@ impl Vault {
         Ok(aead::LessSafeKey::new(key))
     }
 
-    pub fn seal(provider: &impl PasskeyProvider, server: &str, token: &str) -> Result<Self> {
+    pub fn seal(
+        provider: &impl PasskeyProvider,
+        server: &str,
+        token: &str,
+        reuse: Option<&Path>,
+    ) -> Result<Self> {
+        // Reconnect only needs the credential ID. Derive a fresh key for the new login.
+        // A cancelled or failed request must never create a replacement implicitly.
         let mut vault = Self {
-            id: provider.create()?,
+            id: match reuse {
+                Some(path) => Self::load(path)?.id,
+                None => provider.create()?,
+            },
             salt: random()?,
             nonce: random()?,
             sealed: vec![],
@@ -86,10 +101,58 @@ mod tests {
             Ok(Zeroizing::new(salt.map(|v| v ^ self.0)))
         }
     }
+
+    struct ExistingPasskey {
+        available: bool,
+    }
+
+    impl PasskeyProvider for ExistingPasskey {
+        fn create(&self) -> Result<Vec<u8>> {
+            panic!("Reconnect must not register another passkey")
+        }
+
+        fn derive(&self, id: &[u8], salt: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
+            assert_eq!(id, &[1]);
+            ensure!(self.available, "Cancelled");
+            Fake(1).derive(id, salt)
+        }
+    }
+
+    #[test]
+    fn reconnect_reuses_the_passkey_with_fresh_encryption() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("connection.json");
+        let old = Vault::seal(&Fake(1), "server", "old", None)?;
+        std::fs::write(&path, serde_json::to_vec(&old)?)?;
+        let provider = ExistingPasskey { available: true };
+        let renewed = Vault::seal(&provider, "server", "new", Some(&path))?;
+        assert_eq!(renewed.id, old.id);
+        assert_ne!(renewed.salt, old.salt);
+        assert_ne!(renewed.nonce, old.nonce);
+        assert_eq!(*renewed.open(&provider)?.1, "new");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_reconnect_does_not_replace_the_passkey() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("connection.json");
+        let provider = ExistingPasskey { available: false };
+        let renew = || Vault::seal(&provider, "server", "new", Some(&path));
+        assert!(renew().is_err());
+        std::fs::write(&path, b"broken")?;
+        assert!(renew().is_err());
+        let old = Vault::seal(&Fake(1), "server", "old", None)?;
+        std::fs::write(&path, serde_json::to_vec(&old)?)?;
+        assert!(renew().is_err());
+        assert_eq!(*Vault::load(&path)?.open(&Fake(1))?.1, "old");
+        Ok(())
+    }
+
     #[test]
     fn binding_and_tamper_detection() {
         let data = serde_json::to_string(
-            &Vault::seal(&Fake(1), "https://example.org", "sensitive").unwrap(),
+            &Vault::seal(&Fake(1), "https://example.org", "sensitive", None).unwrap(),
         )
         .unwrap();
         assert!(!data.contains("sensitive"));

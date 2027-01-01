@@ -104,7 +104,6 @@ $("back").append(icon("back"))
 $("paste").append(icon("paste"))
 $("disconnect").prepend(icon("disconnected"))
 for (const id of ["switchAdd", "addProfile"]) $(id).prepend(icon("add"))
-$("remember").prepend(icon("passkey"))
 $("protection").querySelector(".message")!.prepend(bridge("server", "done"))
 settingsTabs(() => {
   if (picking) picked()
@@ -134,6 +133,11 @@ function message(text: string) {
 }
 function open(next: typeof page) {
   page = next
+  if (next === "save") {
+    const label = profileOf(latest.connectionId) ? "Use existing passkey" : "Save with passkey"
+    $("remember").replaceChildren(icon("passkey"), label)
+    $("replacePasskey").hidden = true
+  }
   message("")
   showConnections(latest)
 }
@@ -272,12 +276,21 @@ function solutions(found: Problem, retry: () => void, accept: (plugin: string) =
     ...(plugin ? [{ label: "Connect anyway", quiet: true, run: () => accept(plugin) }] : []),
   ]
 }
-async function remember() {
+async function remember(replacePasskey = false) {
   const name = $("newName").value
-  await connectionAction(() => action("remember", { name }).then(() => {}), "Create your passkey, then confirm it.")
+  const reuse = !replacePasskey && profileOf(latest.connectionId)
+  let unavailable = false
+  await connectionAction(async () => {
+    unavailable = !await action("remember", { name, replacePasskey })
+  }, reuse ? "Confirm your existing Voxpane passkey to save this login." : "Create your passkey, then confirm it.")
   if (latest.saved) $("currentTab").click()
+  else if (unavailable && page === "save") {
+    message("Couldn’t use the saved passkey. Try again or create a new one if you no longer have it.")
+    $("replacePasskey").hidden = false
+  }
 }
-$("remember").onclick = remember
+$("remember").onclick = () => remember()
+$("replacePasskey").onclick = () => remember(true)
 $("newName").onkeydown = e => { if (e.key === "Enter") return remember() }
 $("sessionOnly").onclick = async () => {
   await connectionAction(() => action("sessionOnly"))
@@ -368,8 +381,9 @@ function selectedProfile(s: Settings) {
     const unlock = t.kind === "locked"
     const found: Problem = failure && !unlock ? problem(target, failure)
       : { icon: unlock ? "locked" : "server", title: unlock ? `${target.name} is locked` : "Disconnected", hint: failure?.detail, fix: "retry" }
-    const choices = failure && !unlock ? solutions(found, () => connect(), connect, () => askForLink(t.id))
+    const choices: Step[] = failure && !unlock ? solutions(found, () => connect(), connect, () => askForLink(t.id))
       : [{ label: unlock ? "Unlock" : "Connect", run: () => connect() }]
+    if (failure && unlock) choices.push({ label: "Log in again", secondary: true, run: () => askForLink(t.id) })
     showStage($("currentStage"), [t.id, target, failure, unlock], view => showProblem(view, found, unlock ? null : failure, choices))
   }
 }
