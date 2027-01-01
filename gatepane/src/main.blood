@@ -97,7 +97,7 @@ priv fn open_app(path: str, parts: str) -> gatepane.app.App
     }
     let roots = tls.TrustStore.system() catch { _ => fail bad("The system's certificates can't be read.") }
     let files: Vec<gatepane.app.WebFile> = []
-    for name in ["index.html", "account.html", "login.html", "manage.html", "app.css", "approvals.css", "common.js", "key.js", "qr.js", "approvals.js", "account.js", "login.js", "manage.js"] {
+    for name in ["index.html", "account.html", "login.html", "manage.html", "app.css", "shell.css", "approvals.css", "manage.css", "common.js", "key.js", "qr.js", "approvals.js", "account.js", "login.js", "manage.js"] {
         files.push(gatepane.app.WebFile { name: name.clone(), text: read_file(config.web_dir, name)? })
     }
     let raw = std.sys.Random.bytes(32) catch { _ => fail bad("There's no randomness.") }

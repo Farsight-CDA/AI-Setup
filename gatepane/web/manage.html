@@ -3,20 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>Management – Gatepane</title>
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/shell.css">
+<link rel="stylesheet" href="/manage.css">
 <script type="module" src="/manage.js"></script>
 </head>
-<body class="managing">
-<nav class="side">
-<div class="brand">Gatepane<small>Management</small></div>
-<a href="/manage"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/></svg>Services</a>
-<a href="/manage/secrets"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Secrets</a>
-<a href="/manage/people"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20c1-4 4-5.5 7.5-5.5s6.5 1.5 7.5 5.5"/></svg>People</a>
-<button id="logout" type="button">Log out</button>
-</nav>
-<main id="main" class="wide"><p class="quiet">Loading…</p></main>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="/manage">
+      <svg viewBox="0 0 36 36" aria-hidden="true">
+        <path fill="#8b77ee" d="M2 8 18 1l16 7v20l-7 3V12l-9-4-9 4v19l-7-3Z"/>
+        <path fill="#d9cfff" d="M12 14 24 9v21l-12 5Z"/>
+        <path fill="#afa0ff" d="M2 8 18 1l8 3.5L9 12v19l-7-3Z"/>
+      </svg>Gatepane <small>Management</small>
+    </a>
+    <nav aria-label="Management">
+      <a href="/manage"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Services</a>
+      <a href="/manage/secrets"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Secrets</a>
+      <a href="/manage/people"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-9 14-9 14 0m0-17a4 4 0 0 1 0 8m2 3a6 6 0 0 1 4 6"/></svg>People</a>
+    </nav>
+    <button class="button plain small" id="logout" type="button">Log out</button>
+  </div>
+</header>
+<main id="main" class="wrap"><p class="quiet">Loading…</p></main>
 <noscript><p>Gatepane needs JavaScript.</p></noscript>
 </body>
 </html>

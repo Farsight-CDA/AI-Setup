@@ -39,10 +39,10 @@ async function drawSetup() {
   const link = location.hash.slice(1);
   if (!link) throw new Error("This link isn't complete. Copy all of it.");
   const { title, management } = await post<NewKeyChallenge>("/api/link/start", { link });
-  const name = el("input", { type: "text", maxlength: "40", value: management ? "" : "YubiKey" });
+  const name = el("input", { type: "text", maxlength: "40", value: "YubiKey" });
   main.replaceChildren(el("h1", {}, management ? "Manage Gatepane" : "Welcome, ", management ? "" : visible(title)),
     el("p", { class: "quiet" }, management ? "Your YubiKey lets you change what the AI may do in every devbox." : "Your YubiKey lets you log in and approve what the AI in your devbox may do.", " If it has no PIN yet, you choose one now."),
-    el("label", { class: "quiet small" }, management ? "Your name, for this key" : "Name of this key", name),
+    el("label", { class: "quiet small" }, "Name of this key", name),
     ...keyButton("Set up YubiKey", async () => {
       // Each try needs a challenge of its own.
       const start = await post<NewKeyChallenge>("/api/link/start", { link });

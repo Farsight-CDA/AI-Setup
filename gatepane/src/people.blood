@@ -134,14 +134,12 @@ pub fn People.remove_key(mut p: People, account: str, id: str) fails { gatepane.
     p.accounts[i].logins.retain { l => l.key != id }
 }
 
-/// Lets somebody register a key with a new link. For a devbox, this removes the keys and logins from before: whoever still
-/// has a key adds others without a link. The management can have several people, so there it removes nothing.
+/// A new setup link resets the devbox owner's sign-in. Management recovery uses `gatepane link` only.
 pub fn People.invite(mut p: People, account: str, hash: str, now: std.time.Timestamp) fails { gatepane.data.Invalid } {
+    if account == MANAGEMENT { fail bad("Only devbox users can be invited.") }
     let .Some(i) = p.find(account) else { fail bad("This devbox doesn't exist anymore.") }
-    if account != MANAGEMENT {
-        p.accounts[i].keys = []
-        p.accounts[i].logins = []
-    }
+    p.accounts[i].keys = []
+    p.accounts[i].logins = []
     p.accounts[i].link = .Some(Link { hash: hash.clone(), until: later(now, LINK_SECONDS) })
 }
 
@@ -225,7 +223,11 @@ pub fn load(config: gatepane.config.Config) -> People needs { std.sys.Fs } fails
         for item in items_at(v, "logins") {
             logins.push(Login { hash: gatepane.data.need_text(item, "hash", path)?, key: gatepane.data.need_text(item, "key", path)?, until: time_at(item, "until", path)? })
         }
-        let link: Option<Link> = if v.get_view("link") is .Some(found) { .Some(read_link(found.to_owned(), path)?) } else { .None }
+        // Ignore unused management invitations from earlier versions.
+        let link: Option<Link> = .None
+        if name != MANAGEMENT {
+            if v.get_view("link") is .Some(found) { link = .Some(read_link(found.to_owned(), path)?) }
+        }
         accounts.push(Account { id: name.clone(), keys, logins, link })
     }
     People { accounts }

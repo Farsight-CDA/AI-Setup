@@ -25,6 +25,12 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   check: '<path d="m4 12 5 5L20 6"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  ask: '<path d="M21 11a9 9 0 0 1-9 9H4l1-3a9 9 0 1 1 16-6ZM8 11l3 3 5-6"/>',
+  block: '<circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2.2l-2 1.6v1M12 17h.01"/>',
+  more: '<path d="m9 6 6 6-6 6"/>',
+  next: '<path d="M3 12h17m-6-6 6 6-6 6"/>',
+  warning: '<path d="m12 3 10 17H2L12 3Zm0 6v5m0 3h.01"/>',
   note: '<path d="M10 4c1 6 2 7 8 8-6 1-7 2-8 8-1-6-2-7-8-8 6-1 7-2 8-8ZM19 2v5m-2.5-2.5h5M19 17v4m-2-2h4"/>',
   shield: '<path d="M12 2c3 2 5 3 9 3 0 9-2 13-9 17-7-4-9-8-9-17 4 0 6-1 9-3Z"/><path d="m8 12 3 3 5-6"/>',
 };
@@ -81,6 +87,12 @@ export async function touch<T>(what: string, ask: () => Promise<T>) {
 export const fail = (error: unknown) => main.replaceChildren(el("p", { class: "bad", role: "alert" }, messageOf(error)));
 
 export const logo = (title: string, big = false) => el("div", { class: big ? "logo big" : "logo", "aria-hidden": "true" }, title.slice(0, 1).toUpperCase());
+
+export function serviceLogo(title: string, big = false) {
+  const initial = logo(title, big);
+  initial.classList.add(`tint-${title.toUpperCase().charCodeAt(0) % 3}`);
+  return initial;
+}
 
 export const nameOf = (name: string) => name.slice(0, 1).toUpperCase() + name.slice(1);
 

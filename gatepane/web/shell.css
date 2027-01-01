@@ -1,0 +1,25 @@
+/* Shared by the approval inbox and management. */
+:root {
+  --bg: #0e1015; --header: #12141a; --panel: #181b22; --line: #2c303a; --raise: #292d38;
+  --text: #f2f3f8; --quiet: #adb4c3; --accent: #c6bbff; --active: #252339; --outline: #9989ee;
+  --code: #111319; --footer: #1b1e26; --note: #242333; --note-line: #343148;
+  --key: #ffcc7b; --key-fill: #ffcc7b; --yubikey: #382e20; --go: #73e2b4; --go-soft: #183830;
+  --name: #a7c7ff; --string: #98d9b8; --value: #f4bd87;
+}
+.tint-0 { background: #213e38; color: #a6e4cc; }
+.tint-1 { background: #4a3034; color: #ffbbb4; }
+.tint-2 { background: #243a58; color: #b5d6ff; }
+body { font: 14px/1.48 Inter, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; letter-spacing: -.012em; overflow-wrap: anywhere; }
+svg { width: 17px; height: 17px; }
+.wrap { width: min(1120px, 93%); margin: auto; }
+header { border-bottom: 1px solid var(--line); background: var(--header); }
+header .wrap, .brand { display: flex; align-items: center; gap: 9px; }
+header .wrap { min-height: 67px; justify-content: space-between; }
+.brand { font-size: 20px; letter-spacing: -.045em; font-weight: 690; }
+.brand svg { width: 32px; height: 32px; stroke: none; }
+@media (max-width: 560px) {
+  .wrap { width: calc(100% - 32px); }
+  header .wrap { min-height: 58px; }
+  .brand { font-size: 18px; gap: 7px; }
+  .brand svg { width: 27px; height: 27px; }
+}

@@ -1,28 +1,7 @@
 /* Only the approval inbox and its request links. */
-:root {
-  --bg: #f6f7fa; --header: #fff; --line: #dce0e9; --raise: #e9ebf2; --quiet: #596173;
-  --accent: #5740ac; --active: #eeeaff; --outline: #917be4; --code: #f7f8fb; --footer: #f9faff;
-  --note: #f3f1fc; --note-line: #e3def7; --go-soft: #d8f4e9;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e1015; --header: #12141a; --panel: #181b22; --line: #2c303a; --raise: #292d38;
-    --text: #f2f3f8; --quiet: #adb4c3; --accent: #c6bbff; --active: #252339; --outline: #9989ee;
-    --code: #111319; --footer: #1b1e26; --note: #242333; --note-line: #343148;
-    --key: #ffcc7b; --key-fill: #ffcc7b; --yubikey: #382e20; --go: #73e2b4; --go-soft: #183830;
-    --name: #a7c7ff; --string: #98d9b8; --value: #f4bd87;
-  }
-}
-body { font: 14px/1.48 Inter, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; letter-spacing: -.012em; overflow-wrap: anywhere; }
-svg { width: 17px; height: 17px; }
-.wrap { width: min(1120px, 93%); margin: auto; }
-header { border-bottom: 1px solid var(--line); background: var(--header); }
-header .wrap, .brand, #account, nav h2, .source, .needs, .note strong, .payload, .expiry, #access summary, #requests > p {
+#account, nav h2, .source, .needs, .note strong, .payload, .expiry, #access summary, #requests > p {
   display: flex; align-items: center; gap: 9px;
 }
-header .wrap { min-height: 67px; justify-content: space-between; }
-.brand { font-size: 20px; letter-spacing: -.045em; font-weight: 690; }
-.brand svg { width: 32px; height: 32px; stroke: none; }
 #account { font-size: 13px; font-weight: 550; min-height: 44px; }
 #account:hover { color: var(--accent); }
 #account .logo { border-radius: 50%; background: var(--active); color: var(--accent); border: 1px solid var(--note-line); }
@@ -52,14 +31,6 @@ nav h2 { min-height: 25px; margin-bottom: 12px; }
 .source time { font-weight: 430; font-size: 12px; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .ticket .source span:first-of-type { margin-right: auto; }
 .ticket .logo { width: 24px; height: 24px; font-size: 13px; border-radius: 7px; }
-.tint-0 { background: var(--allow); color: var(--allow-text); }
-.tint-1 { background: #ffe3e0; color: #983d3a; }
-.tint-2 { background: var(--tap); color: var(--tap-text); }
-@media (prefers-color-scheme: dark) {
-  .tint-0 { background: #213e38; color: #a6e4cc; }
-  .tint-1 { background: #4a3034; color: #ffbbb4; }
-  .tint-2 { background: #243a58; color: #b5d6ff; }
-}
 .needs { gap: 4px; font-size: 11.5px; font-weight: 520; color: var(--key); }
 .needs svg, .expiry svg { width: 14px; height: 14px; }
 .subject { margin-top: 11px; font-size: 15px; font-weight: 510; letter-spacing: -.017em; }
@@ -142,10 +113,6 @@ article h2 { margin-top: 17px; font-size: clamp(21px, 2vw, 25px); line-height: 1
   .nothing { min-height: 250px; }
 }
 @media (max-width: 560px) {
-  .wrap { width: calc(100% - 32px); }
-  header .wrap { min-height: 58px; }
-  .brand { font-size: 18px; gap: 7px; }
-  .brand svg { width: 27px; height: 27px; }
   #account span { display: none; }
   h1 { margin: 23px 0 20px; font-size: 26px; }
   .source { gap: 7px; }

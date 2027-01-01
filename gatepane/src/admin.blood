@@ -139,14 +139,11 @@ priv fn list_people(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.
     let now = std.sys.Clock.wall()
     let people = gatepane.store.people(shelf)
     let out = PersonList { people: [] }
-    let ids: Vec<str> = []
-    for d in app.config.devboxes { ids.push(d.name.clone()) }
-    ids.push(gatepane.people.MANAGEMENT.clone())
-    for id in ids {
-        let .Some(account) = people.account(id) else { continue }
+    for devbox in app.config.devboxes {
+        let .Some(account) = people.account(devbox.name) else { continue }
         let link_until: Option<str> = .None
         if account.link is .Some(link) { if now.ns < link.until.ns { link_until = .Some(gatepane.app.time_text(link.until)) } }
-        out.people.push(Person { id: id.clone(), title: gatepane.login.title_of(app, id), keys: account.keys.len(), link_until })
+        out.people.push(Person { id: devbox.name.clone(), title: devbox.title.clone(), keys: account.keys.len(), link_until })
     }
     gatepane.app.own_json(200, std.json.encode(out))
 }

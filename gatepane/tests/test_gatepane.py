@@ -192,13 +192,28 @@ class Login(Case):
         self.assertEqual(self.gate.post("/api/link/start", {"link": link.split("#")[1]}).status, 400)
         self.assertNotIn(link.split("#")[1], (self.folder / "data" / "people.json").read_text())
 
-        # The management can have several people.
+        # Only the server command can issue a management recovery link. Backup keys still work.
         before = self.gate.keys["management"]
+        self.assertEqual(self.gate.admin("POST", "/people/management/link", {}).status, 400)
+        self.assertEqual({p["id"] for p in self.gate.admin("GET", "/people").json["people"]}, {"alice", "bob"})
         link = self.gate.link()
         self.gate.join("management", link)
         self.assertEqual(self.gate.post("/api/link/start", {"link": link.split("#")[1]}).status, 400)
         self.assertEqual(self.gate.login(before).json["management"], True)
 
+    def test_old_management_invitation_is_ignored(self):
+        self.gate.stop()
+        token = self.gate.link().split("#")[1]
+        # Simulate the legacy invitation field, with no server-issued recovery link left.
+        saved = self.folder / "data" / "people.json"
+        recovery = saved.with_name("management_link.json")
+        people = json.loads(saved.read_text())
+        people["management"]["link"] = json.loads(recovery.read_text())
+        saved.write_text(json.dumps(people))
+        recovery.unlink()
+        self.gate.start()
+        self.assertEqual(self.gate.post("/api/link/start", {"link": token}).status, 400)
+        self.assertEqual(self.gate.admin("GET", "/keys").status, 200)
 
     def test_code_for_an_app(self):
         def code() -> str:

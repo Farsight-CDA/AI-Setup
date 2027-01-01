@@ -1,4 +1,4 @@
-import { Refused, call, choice, el, fail, icon, logo, main, messageOf, nameOf, send, time, visible } from "./common.js";
+import { Refused, call, choice, el, fail, icon, logo, main, messageOf, nameOf, send, serviceLogo, time, visible } from "./common.js";
 import type { Body, Entry, Grant, ListEntry, Me, Request, WantedSecret } from "./types.js";
 
 // What people decided. How the service answered is only for the AI.
@@ -67,8 +67,7 @@ function size(bytes: number) {
 
 function from(entry: ListEntry, full = false) {
   const service = nameOf(entry.service_title);
-  const initial = logo(service);
-  initial.classList.add(`tint-${service.charCodeAt(0) % 3}`);
+  const initial = serviceLogo(service);
   const at = el("time", { datetime: entry.created_at }, time(entry.created_at));
   const key = entry.strict ? el("span", { class: "needs" }, icon("key"), full ? "YubiKey required" : "YubiKey") : "";
   return el("div", { class: "source" }, initial, el("span", {}, visible(service)), ...(full ? [at, key] : [key, at]));
