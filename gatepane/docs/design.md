@@ -2,30 +2,6 @@
 
 Lets AI agents use company APIs without ever seeing the keys. To try it: `dev/run.sh`.
 
-## Configuring services
-
-Each entry in `gatepane.yaml` enables the package with that folder name in the image. For example:
-
-```yaml
-services:
-  lexware:
-    key_file: /run/secrets/lexware-api
-```
-
-Gatepane loads only the listed packages. Route their hosts to Gatepane on each devbox network.
-Paths are absolute or relative to the YAML file. Restart Gatepane after changing the configuration or rotating a key.
-A missing key file blocks requests for that service and shows a warning in Management. A missing package, conflicting
-hosts, a missing `key_file` setting or an invalid key stops startup.
-
-Management sets action permissions for every devbox. New services and actions start blocked. Removing a service
-from the configuration or an action from its package drops its saved permissions on startup. Reintroducing it
-requires granting access again. Omitting `services` or setting it to `{}` disables all services and clears their rules.
-
-**Upgrading from `service_keys`:** deploy the new configuration and binary together. Back up `data_dir/services.json`
-and list every service you want to keep under `services`, with the corresponding key file. Gatepane reads existing
-permissions by package and action name, ignores legacy key names and omits them on the next save.
-The development script seeds example permissions from `dev/services.json` for local testing.
-
 ## Decisions
 
 - **Outside the agent's machine:** whatever an agent reads reaches the inference provider, so a key it can read counts as shared.
@@ -59,7 +35,8 @@ The development script seeds example permissions from `dev/services.json` for lo
 - **No database:** a restart forgets waiting requests.
 - **Service actions are denied by default.** If several actions match, all have to accept the request and the strictest choice
   counts, so each file can be reviewed on its own. New secrets require a security key by default.
-- **Rules need a deployment,** so that a person has read them. The website only sets the level.
+- **Rule packages need review before deployment.** The deployment binds each package to its service key.
+  Management only sets permission levels, so it can't redirect a key to another service.
 
 ## Open
 
