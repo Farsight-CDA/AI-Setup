@@ -49,14 +49,12 @@ set +a
     done
 ) &
 
-# OpenCode listens on all interfaces so Caddy can reach it. Clients such as `opencode` and `opencode pair` find this
-# server through its registration in /root. The loop starts it again after `opencode service set password`, which signs out
-# every paired device.
+# Listen on all interfaces for Caddy. `service set hostname` would first stop the PID registered in /root,
+# which may belong to another process after a container restart. Restart even after a password change.
 (
     cd /workspace
-    opencode service set hostname 0.0.0.0
     while true; do
-        opencode serve --service || true
+        opencode serve --service --hostname 0.0.0.0 || true
         sleep 5
     done
 ) &
