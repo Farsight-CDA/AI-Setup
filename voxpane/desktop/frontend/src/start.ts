@@ -18,18 +18,21 @@ export function startCatalog(models: Model[], listener: string) {
 }
 
 // A new conversation has nothing to show yet. Offer the models to start it with.
-export function startModels(root: HTMLElement, choose: (choice: string) => void, browse: (button: HTMLButtonElement) => void) {
+export function startModels(root: HTMLElement, choose: (choice: string) => void, browse?: () => void) {
   let last = ""
   const recentRows = document.createElement("div")
   recentRows.setAttribute("role", "radiogroup")
   recentRows.setAttribute("aria-label", "Model for this conversation")
-  const other = document.createElement("button")
-  other.type = "button"
-  other.className = "otherModels"
-  other.textContent = "Other models…"
-  other.setAttribute("aria-haspopup", "dialog")
-  other.onclick = () => browse(other)
-  root.append(span("startTitle", "Model for this conversation"), recentRows, other)
+  root.append(span("startTitle", "Model for this conversation"), recentRows)
+  const other = browse && document.createElement("button")
+  if (other) {
+    other.type = "button"
+    other.className = "otherModels"
+    other.textContent = "Other models…"
+    other.setAttribute("aria-haspopup", "dialog")
+    other.onclick = browse
+    root.append(other)
+  }
 
   function row({ models, selected }: Choices, choice: string) {
     const [id, variant = ""] = choice.split("#")
@@ -78,7 +81,7 @@ export function startModels(root: HTMLElement, choose: (choice: string) => void,
     }
     const focused = recentRows.contains(document.activeElement)
     recentRows.replaceChildren(...list.filter(usable).map(choice => row(choices, choice)))
-    other.disabled = !available.length
+    if (other) other.disabled = !available.length
     if (focused) recentRows.querySelector<HTMLInputElement>("input:checked")?.focus({ preventScroll: true })
   }
 }

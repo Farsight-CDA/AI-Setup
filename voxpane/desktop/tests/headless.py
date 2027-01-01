@@ -72,6 +72,10 @@ class API(BaseHTTPRequestHandler):
             path, = parse_qs(url.query)["path"]
             parts[path.rsplit("/", 1)[1]] = body
             return self.reply(data={"path": path})
+        if url.path == f"/api/session/{session}/model":
+            assert json.loads(body)["model"] == dict(providerID="test", id="audio", variant="high")
+            calls.append("model")
+            return self.reply()
         data = json.loads(body or "{}").get("input", {})
         op = url.path.split("/")[-1]
         calls.append(op)
@@ -82,7 +86,7 @@ class API(BaseHTTPRequestHandler):
         elif op == "version":
             self.reply(output={"version": os.environ["VOXPANE_VERSION"]})
         elif op == "models":
-            self.reply(output={"models": [{"id": model, "name": "Test", "variants": [], "audio": True}], "recent": [model], "uploads": "/uploads"})
+            self.reply(output={"models": [{"id": model, "name": "Test", "variants": ["high"], "audio": True}], "recent": [model], "uploads": "/uploads"})
         elif op == "create_session":
             self.reply(output={"sessionId": session})
         elif op == "voice_send":
@@ -145,6 +149,31 @@ def record():
     time.sleep(.5)
     run("xdotool", "keyup", "ctrl+shift+k")
 
+
+def check_picker(window):
+    def size():
+        geometry = run("xdotool", "getwindowgeometry", "--shell", window)
+        return {key: int(value) for key, value in (line.split("=") for line in geometry.splitlines())}
+
+    original = size()
+    for cancel in (True, False):
+        run("xdotool", "mousemove", "--window", window, "54", str(original["HEIGHT"] - 24), "click", "1")
+        # The same window grows and the picker covers the native answer view.
+        eventually(lambda: size()["HEIGHT"] > original["HEIGHT"])
+        x, y = shows((28, 34, 45))  # Reasoning column
+        run("xdotool", "mousemove", str(x + 54), str(y + 88), "click", "1")  # High
+        assert "model" not in calls
+        if cancel:
+            run("xdotool", "key", "Escape")
+        else:
+            picker = size()
+            run("xdotool", "mousemove", "--window", window, str(picker["WIDTH"] - 60), str(picker["HEIGHT"] - 31), "click", "1")
+            eventually(lambda: "model" in calls)
+        eventually(lambda: size() == original)
+        shows(GREEN)
+    assert calls.count("model") == 1
+
+
 def launch(build):
     child = subprocess.Popen(["./voxpane"], start_new_session=True, env=dict(os.environ, VOXPANE_TEST_BUILD=str(build)))
     launchers.append(child)
@@ -182,9 +211,11 @@ try:
     time.sleep(1)
     record()
     eventually(lambda: "clip" in calls)
-    x, y = shows(GREEN)
+    shows(GREEN)
     window = run("xdotool", "search", "--onlyvisible", "--name", "^Demo$").split()[0]
     run("xdotool", "windowactivate", "--sync", window)
+    check_picker(window)
+    x, y = shows(GREEN)
     # WebKit's play button sits just above the marker.
     run("xdotool", "mousemove", str(x + 20), str(y - 24), "click", "1")
     shows(PLAYING)

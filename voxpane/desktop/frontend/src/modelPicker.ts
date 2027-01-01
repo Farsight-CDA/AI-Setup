@@ -44,14 +44,17 @@ export function modelSummary(summary: HTMLElement, catalog: Model[], selection: 
   else if (current?.variants.length) summary.append(effort(variant))
 }
 
+export type ModelChanges = { model?: string; listener?: string }
+
 type PickerOptions = {
-  confirm?: boolean
   primaryLabel?: string
+  // Android supplies its own navigation and applies each tap immediately.
   header?: { title: HTMLElement; back: HTMLButtonElement; subtitle?: (listening: boolean) => string }
+  onClose?: () => void
 }
 
-export function modelPicker(root: HTMLElement, change: (value: string) => void, listen: (value: string) => void,
-  { confirm = false, header, primaryLabel = "Model" }: PickerOptions = {}) {
+export function modelPicker(root: HTMLElement, apply: (changes: ModelChanges) => void,
+  { header, primaryLabel = "Model", onClose }: PickerOptions) {
   const models = column("Model")
   const levels = column("Reasoning")
   const empty = span("emptyModels", "No matching models")
@@ -78,9 +81,6 @@ export function modelPicker(root: HTMLElement, change: (value: string) => void, 
   detail.className = "modelPicker"
   const toolbar = document.createElement("div")
   toolbar.className = "modelTools"
-  const nav = document.createElement("button")
-  nav.type = "button"
-  nav.setAttribute("aria-label", "Back to model cards")
   const search = document.createElement("input")
   search.type = "search"
   search.autocomplete = "off"
@@ -88,7 +88,8 @@ export function modelPicker(root: HTMLElement, change: (value: string) => void, 
   search.placeholder = "Search models"
   search.setAttribute("aria-label", search.placeholder)
   search.oninput = () => filter(search.value)
-  toolbar.append(nav, search)
+  const note = span("listeningNote", "For all conversations on this connection")
+  toolbar.append(search)
   detail.append(models, levels)
   function card(label: string, audio: boolean) {
     const button = document.createElement("button")
@@ -116,54 +117,62 @@ export function modelPicker(root: HTMLElement, change: (value: string) => void, 
   audioCard.button.title = "Applies to all conversations on this connection"
   const primaryLevels = new Map<string, string>()
   const listeningLevels = new Map<string, string>()
+  // Switching models during an edit should also remember their reasoning levels.
+  const draftLevels = new Map<string, string>()
   root.classList.add("modelBrowser")
-  root.append(cards, toolbar, detail)
-  let draft: string | undefined
+  root.append(cards, toolbar, note, detail)
+  let draft: ModelChanges = {}
   const actions = document.createElement("div")
-  if (confirm) {
+  const done = document.createElement("button")
+  if (!header) {
     actions.className = "modelActions"
     const cancel = document.createElement("button")
     cancel.textContent = "Cancel"
     cancel.className = "quiet"
     cancel.onclick = () => back()
-    const done = document.createElement("button")
     done.textContent = "Done"
     done.className = "primary"
     done.onclick = () => {
-      const value = draft
-      const save = listening ? listen : change
-      if (value !== undefined) {
-        if (listening) listener = value
-        else main = value
-      }
+      const changes: ModelChanges = {}
+      if (draft.model && draft.model !== main) changes.model = draft.model
+      // Going back to native audio must not commit a hidden connection-wide change.
+      if (!audioCard.button.hidden && draft.listener && draft.listener !== listener) changes.listener = draft.listener
+      main = changes.model ?? main
+      listener = changes.listener ?? listener
       back()
-      if (value !== undefined) save(value)
+      if (changes.model || changes.listener) apply(changes)
     }
     actions.append(cancel, done)
     root.append(actions)
   }
   let connection = "", last = ""
   let listening = false, open = false
+  let opener = primaryCard
   let catalog: Model[] = [], main = "", listener = ""
 
   function navigate(next: boolean, backLabel = "Back to model cards") {
+    if (open && next === listening) {
+      search.focus({ preventScroll: true })
+      return
+    }
+    if (!open) opener = next ? audioCard : primaryCard
     open = true
     listening = next
     search.value = query = ""
     render(catalog, main, listener, connection)
     reveal()
     if (header && !header.subtitle) header.back.setAttribute("aria-label", backLabel)
-    ;(header?.back ?? nav).focus({ preventScroll: true })
+    ;(header?.back ?? search).focus({ preventScroll: true })
   }
-  nav.onclick = () => back()
   function back() {
     if (!open) return false
-    const target = listening ? audioCard : primaryCard
-    draft = undefined
+    draft = {}
+    draftLevels.clear()
     open = listening = false
     search.value = query = ""
     render(catalog, main, listener, connection)
-    target.button.focus({ preventScroll: true })
+    if (onClose) onClose()
+    else (opener.button.hidden ? primaryCard : opener).button.focus({ preventScroll: true })
     return true
   }
 
@@ -181,14 +190,26 @@ export function modelPicker(root: HTMLElement, change: (value: string) => void, 
     return radio
   }
 
-  function render(all: Model[], primary: string, audio: string, scope = "", levelsByModel?: Record<string, string>[]) {
-    const primaryId = primary.split("#")[0]
-    const external = all.find(m => m.id === primaryId)?.audio === false
-    if (scope !== connection || (listening && !external)) {
-      draft = undefined
+  function render(all: Model[], primary: string, audio: string, scope = "") {
+    if (scope !== connection) {
+      if (open) onClose?.()
+      connection = scope
+      primaryLevels.clear()
+      listeningLevels.clear()
+      draftLevels.clear()
+      draft = {}
       open = listening = false
       search.value = query = ""
     }
+    const answer = draft.model ?? primary
+    const answerId = answer.split("#")[0]
+    const external = all.find(m => m.id === answerId)?.audio === false
+    if (!external && listening) {
+      listening = false
+      if (header) open = false
+      search.value = query = ""
+    }
+    const microphone = draft.listener ?? audio
     const key = JSON.stringify([all, primary, audio, scope, listening, open, draft])
     if (key === last) return
     last = key
@@ -196,50 +217,55 @@ export function modelPicker(root: HTMLElement, change: (value: string) => void, 
     main = primary
     listener = audio
     const list = listening ? all.filter(m => m.audio) : all
-    const selection = draft ?? (listening ? listener : main)
-    cards.hidden = open
+    const selection = listening ? microphone : answer
+    cards.hidden = !!header && open
+    root.classList.toggle("editing", open)
     toolbar.hidden = detail.hidden = actions.hidden = !open
-    primaryCard.update(main)
+    note.hidden = !!header || !listening
+    primaryCard.update(answer)
     audioCard.button.hidden = !external
-    audioCard.update(listener)
+    audioCard.update(microphone)
+    if (!header) {
+      for (const card of [primaryCard, audioCard]) {
+        if (open) card.button.setAttribute("aria-pressed", String(listening === (card === audioCard)))
+        else card.button.removeAttribute("aria-pressed")
+      }
+    }
     const title = listening ? "Listening model" : "Model"
     if (header) {
       header.title.textContent = open ? title : ""
       const subtitle = header.subtitle?.(listening) ?? (listening ? "For all conversations on this connection" : "")
       if (open && subtitle) header.title.append(span("cardRole", subtitle))
       if (!header.subtitle && !open) header.back.setAttribute("aria-label", "Back to conversations")
-      nav.hidden = true
     }
-    nav.textContent = (confirm ? "‹ Back   /   " : "‹ ") + title
-    if (listening) nav.append(span("cardRole", "For this connection"))
-    if (scope !== connection) {
-      connection = scope
-      primaryLevels.clear()
-      listeningLevels.clear()
-      if (levelsByModel) {
-        for (const [id, level] of Object.entries(levelsByModel[0])) primaryLevels.set(id, level)
-        for (const [id, level] of Object.entries(levelsByModel[1])) listeningLevels.set(id, level)
-      }
+    // Only confirmed choices affect the level offered on a later visit.
+    for (const [value, memory] of [[main, primaryLevels], [listener, listeningLevels]] as const) {
+      const [id, level = ""] = value.split("#")
+      if (id) memory.set(id, level)
     }
+    if (!open) return
+    const available = (value: string, audioOnly = false) => {
+      const [id, variant] = value.split("#")
+      return all.some(m => m.id === id && (!audioOnly || m.audio) && (!variant || m.variants.includes(variant)))
+    }
+    done.disabled = !available(answer) || (external && !available(microphone, true))
     const remembered = listening ? listeningLevels : primaryLevels
     const [id, variant = ""] = selection.split("#")
     const current = list.find(m => m.id === id)
     const variants = current?.variants ?? []
     const missing = !current || (!!variant && !variants.includes(variant))
-    if (!missing) remembered.set(id, variant)
     const focused = document.activeElement?.closest('[role="radiogroup"]')
     for (const group of [models, levels]) group.replaceChildren(group.firstChild!)
     const choose = (model: Model, value: string) => {
       const next = model.id + (value ? "#" + value : "")
-      if (confirm) {
-        draft = next
+      const changes = listening ? { listener: next } : { model: next }
+      if (!header) {
+        draftLevels.set(`${listening}:${model.id}`, value)
+        Object.assign(draft, changes)
         render(all, main, listener, scope)
-      } else if (listening) {
-        render(all, main, next, scope)
-        listen(next)
       } else {
-        render(all, next, listener, scope)
-        change(next)
+        render(all, changes.model ?? main, changes.listener ?? listener, scope)
+        apply(changes)
       }
     }
     function section(title: string, kind: string) {
@@ -257,11 +283,11 @@ export function modelPicker(root: HTMLElement, change: (value: string) => void, 
     for (const model of list) {
       const text = span("modelName", model.name)
       const provider = model.id.split("/")[0]
-      text.append(span("providerName", provider))
       const radio = option(model.audio ? native : textOnly, model.id, model === current, text)
+      ;(header ? text : radio.parentElement!).append(span("providerName", provider))
       radio.parentElement!.dataset.provider = provider
       radio.onchange = () => {
-        const saved = remembered.get(model.id) || ""
+        const saved = draftLevels.get(`${listening}:${model.id}`) ?? remembered.get(model.id) ?? ""
         choose(model, model.variants.includes(saved) ? saved : "")
       }
     }
@@ -285,7 +311,8 @@ export function modelPicker(root: HTMLElement, change: (value: string) => void, 
   function reveal() {
     for (const group of [models, levels]) {
       const row = group.querySelector("label:not([hidden]) input:checked")?.parentElement
-      group.scrollTop = row ? row.offsetTop - (group.clientHeight - row.offsetHeight) / 2 : 0
+      const top = row ? row.offsetTop - (group.clientHeight - row.offsetHeight) / 2 : 0
+      group.scrollTop = top < 36 ? 0 : top
     }
   }
   return { render, reveal, back, openModel: (backLabel?: string) => navigate(false, backLabel) }

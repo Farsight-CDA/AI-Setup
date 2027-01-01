@@ -141,6 +141,7 @@
   </div>
   </section>
 </main>
+<div id="sessionPicker" role="dialog" aria-label="Conversation models" hidden></div>
 <div id="compose" hidden></div>
 <div id="waiting" hidden>
   <div id="trail"><div>
@@ -167,7 +168,7 @@
     <button id="prev" title="Previous answer">‹</button><span id="position"></span
     ><button id="next" title="Next answer">›</button>
   </nav>
-  <button id="sessionModel" aria-expanded="false" aria-haspopup="dialog"></button>
+  <button id="sessionModel" aria-expanded="false" aria-haspopup="dialog" aria-controls="sessionPicker"></button>
   <span id="note" role="status"></span><button id="noteFix" hidden></button>
   <span id="uploadNote" role="status"></span><span id="upload" hidden></span>
   <span id="time"></span><button id="stop">■ Stop</button>

@@ -8,8 +8,6 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use uuid::Uuid;
 
-pub mod picker;
-
 // Tauri excludes windows with more than one view from webview_windows().
 pub use tauri::Window as Popup;
 
@@ -88,7 +86,6 @@ fn hide_sending(app: &AppHandle, label: &str) -> bool {
         }
     }
     forget_card(app, label);
-    let _ = picker::close(app, label);
     if let Some(w) = get(app, label) {
         let _ = hide(&w);
     }
@@ -138,16 +135,15 @@ fn front(app: &AppHandle, except: Option<&str>) -> Option<String> {
             .cards
             .iter()
             .filter(|(_, c)| !c.hidden)
-            .map(|(label, c)| (label.clone(), c.view.picker.is_some()))
+            .map(|(label, _)| label.clone())
             .collect();
         (s.recording_target.clone(), cards)
     };
     target
         .or_else(|| {
-            cards.into_iter().find_map(|(label, picker)| {
-                let focused = picker || get(app, &label).is_some_and(|w| in_use(&w));
-                focused.then_some(label)
-            })
+            cards
+                .into_iter()
+                .find(|label| get(app, label).is_some_and(|w| in_use(&w)))
         })
         .filter(|label| except != Some(label))
 }
@@ -282,6 +278,13 @@ pub struct LaidOut {
     placed: bool,
 }
 
+// Expanding a short conversation near the bottom can also move it upwards.
+pub struct PickerLayout {
+    height: u32,
+    top: i32,
+    expanded_top: i32,
+}
+
 impl Card {
     // Dragging an edge reports itself. Snapping a window or resizing it through
     // the window manager only shows in its size.
@@ -344,8 +347,11 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
     let frame_width = outer.width.saturating_sub(old.width);
     let frame_height = outer.height.saturating_sub(old.height);
     let available = area.size.width.saturating_sub(frame_width).max(1);
+    let available_height = area.size.height.saturating_sub(frame_height).max(1);
+    let bottom = |height| area.position.y + available_height.saturating_sub(height) as i32;
     let pos = w.outer_position()?;
     let index = v["index"].as_u64().unwrap_or(0) as usize;
+    let mut y = pos.y;
     let (width, height, first) = {
         let mut s = state(app);
         let card = s.cards.get_mut(w.label()).context("Card closed")?;
@@ -358,10 +364,26 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
         } else {
             old.width.min(available)
         };
-        let height = if card.manual_height {
-            old.height
+        let picker = v["picker"] == true;
+        let previous = card.view.before_picker.take_if(|_| !picker);
+        if let Some(saved) = previous.as_ref().filter(|p| pos.y == p.expanded_top) {
+            y = saved.top;
+        }
+        let height = if picker {
+            let expanded = old
+                .height
+                .max((600. * scale).round() as u32)
+                .min(available_height);
+            card.view.before_picker.get_or_insert(PickerLayout {
+                height: old.height,
+                top: pos.y,
+                expanded_top: pos.y.clamp(area.position.y, bottom(expanded)),
+            });
+            expanded
+        } else if card.manual_height {
+            previous.map_or(old.height, |p| p.height)
         } else if size == ViewSize::Full {
-            area.size.height.saturating_sub(frame_height).max(1)
+            available_height
         } else {
             ((v["height"].as_f64().context("Missing height")?.max(96.) * scale).ceil() as u32)
                 .min(area.size.height * 2 / 3)
@@ -383,14 +405,9 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
     };
     let (left, top) = (area.position.x, area.position.y);
     let right = left + available.saturating_sub(width) as i32;
-    let bottom = top
-        + area
-            .size
-            .height
-            .saturating_sub(frame_height)
-            .saturating_sub(height) as i32;
+    let bottom = bottom(height);
     let mut x = (pos.x + (old.width as i32 - width as i32) / 2).clamp(left, right);
-    let mut y = pos.y.clamp(top, bottom);
+    y = y.clamp(top, bottom);
     if first {
         x = left + (right - left) / 2;
         y = top + (bottom - top) / 2;
@@ -401,7 +418,6 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
                     && k != "settings"
                     && k != "recording"
                     && k != "tray"
-                    && !k.starts_with("picker-")
                     && other.is_visible().unwrap_or(false)
             })
             .filter_map(|(_, other)| Some((other.outer_position().ok()?, other.outer_size().ok()?)))
@@ -484,7 +500,7 @@ pub fn focused(app: &AppHandle) -> Option<String> {
                     if let Ok(h) = w.window_handle() {
                         if matches!(h.as_raw(), RawWindowHandle::Xlib(x) if x.window == std::ffi::c_ulong::from(xid))
                         {
-                            return Some(id.strip_prefix("picker-").unwrap_or(id).to_owned());
+                            return Some(id.clone());
                         }
                     }
                 }
@@ -499,16 +515,11 @@ pub fn focused(app: &AppHandle) -> Option<String> {
     windows
         .into_iter()
         .find(|(_, w)| w.is_focused().unwrap_or(false))
-        .map(|(id, _)| id.strip_prefix("picker-").unwrap_or(&id).to_owned())
+        .map(|(id, _)| id)
 }
 
 // The shell and answer are separate webviews sharing one native focus state.
 pub fn set_card_focus(view: &tauri::Webview, focused: bool) {
-    let focused = focused
-        || state(view.app_handle())
-            .cards
-            .get(view.window().label())
-            .is_some_and(|c| c.view.picker.is_some());
     let _ = view.eval(format!(
         "document.documentElement.toggleAttribute('data-voxpane-focused', {focused})"
     ));
@@ -735,15 +746,10 @@ fn open_behind(app: &AppHandle, mut card: Card, front: Option<String>) -> Result
         }
         if matches!(
             event,
-            tauri::WindowEvent::Moved(_)
-                | tauri::WindowEvent::Resized(_)
-                | tauri::WindowEvent::ScaleFactorChanged { .. }
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
         ) {
             if let Some(window) = handle.get_window(&key) {
-                if !matches!(event, tauri::WindowEvent::Moved(_)) {
-                    let _ = crate::content::resize(&window);
-                }
-                let _ = picker::position(&window);
+                let _ = crate::content::resize(&window);
             }
         }
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -753,7 +759,6 @@ fn open_behind(app: &AppHandle, mut card: Card, front: Option<String>) -> Result
             }
         }
         if matches!(event, tauri::WindowEvent::Destroyed) {
-            let _ = picker::close(&handle, &key);
             #[cfg(windows)]
             handle.state::<crate::win_input::Hooks>().track(hwnd, None);
             let mut s = state(&handle);
@@ -964,16 +969,6 @@ pub fn snapshot(
         return Err("Shell only".into());
     }
     let mut s = state(window.app_handle());
-    if let Some(owner) = window.label().strip_prefix("picker-") {
-        let card = s.cards.get(owner).ok_or("Card closed")?;
-        return Ok(json!({
-            "session": card.session.as_deref().unwrap_or(owner),
-            "models": s.catalog.models,
-            "model": card.model,
-            "listeningModel": s.listener(),
-            "levels": card.view.levels,
-        }));
-    }
     if window.label() == "tray" {
         return Ok(
             json!({"tray":crate::tray::status(&s),"notice":s.notice,"profiles":s.profiles.entries}),
@@ -1152,14 +1147,6 @@ fn clipboard_attachment() -> Result<Value> {
 async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     let app = window.app_handle();
     let label = window.label();
-    if let Some(owner) = label.strip_prefix("picker-") {
-        picker::action(window, owner, op, value)?;
-        return Ok(Value::Null);
-    }
-    if op == "closePicker" {
-        picker::close(app, label)?;
-        return Ok(Value::Null);
-    }
     if label == "tray" {
         window.destroy()?;
         crate::tray::dispatch(app, op, value.as_str().unwrap_or_default());
@@ -1359,8 +1346,6 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             }
             _ => bail!("Unknown setting"),
         }
-    } else if matches!(op, "openPicker" | "refreshPicker") {
-        picker::anchor(window, serde_json::from_value(value)?, op == "openPicker").await?;
     } else if op == "model" {
         let selection = value.as_str().context("Missing model")?;
         let session = {

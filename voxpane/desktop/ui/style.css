@@ -373,70 +373,67 @@ aside small {
   color: var(--secondary);
   margin: 6px 0 24px;
 }
-.pickerWindow {
-  color-scheme: normal;
-  background: transparent;
-  overflow: hidden;
-}
-.pickerWindow body {
-  color-scheme: dark;
-  color: var(--ink);
-  height: auto;
-  box-shadow: none;
-}
-#sessionPicker {
-  --paper: #1e2430;
-  --shadow: 0 2px 5px #0006, 0 1px 2px #0004;
-  margin: 6px;
+/* Keep the conversation measurable for the layout that restores it. */
+body:has(#sessionPicker.editing) > :not(header, #sessionPicker, .resize-edge),
+body:has(#sessionPicker.editing) header :is(#attach, #talk, #pin) { visibility: hidden }
+#sessionPicker { position: fixed; inset: 46px 0 0; z-index: 4 }
+.modelBrowser.editing {
+  --panel: #1e2430;
+  --outline: #404b5f;
+  padding: 13px 15px;
   gap: 0;
+}
+.editing .modelCards {
+  flex-direction: row;
   flex: none;
+  background: var(--panel);
+  border: 1px solid var(--outline);
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  padding: 11px;
 }
-#sessionPicker .modelCards { gap: 6px }
-#sessionPicker .modelCard,
-#sessionPicker:has(.modelTools:not([hidden])) {
-  border: 1px solid #566e91;
-  border-radius: 12px;
-  box-shadow: var(--shadow);
+.editing .modelCard.model-summary {
+  --logo: 18px;
+  flex: 1;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: #282f3e;
+  border-color: var(--outline);
 }
-#sessionPicker .modelCard:focus { outline: none }
-#sessionPicker .modelCard:focus-visible { border-color: var(--accent) }
-#sessionPicker:has(.modelTools:not([hidden])) {
-  background: var(--paper);
-  overflow: hidden;
+.editing .modelCard[aria-pressed=true] {
+  background: color-mix(in srgb, var(--accent) 15%, var(--panel));
+  border-color: var(--accent);
 }
-#sessionPicker .modelTools { padding: 8px 10px }
-#sessionPicker .modelPicker {
-  height: 165px;
-  min-height: 90px;
-  border: 0;
-  border-top: 1px solid var(--line);
-  border-radius: 0;
+.editing .modelCard:hover { border-color: var(--accent) }
+.editing .cardText { font-size: 13px }
+.editing .cardArrow, .editing .cardLevel .levelName { display: none }
+.editing .cardLevel { color: var(--accent) }
+.editing .modelTools, .listeningNote {
+  flex: none;
+  background: var(--panel);
+  border-inline: 1px solid var(--outline);
+  padding: 0 11px 11px;
 }
-/* X11 without a compositor cannot display transparent corners or shadows. */
-.opaque #sessionPicker, .opaque #sessionPicker .modelCard {
-  margin: 0;
-  border-radius: 0;
-  --shadow: none;
-}
-.opaque #sessionPicker .modelCards { gap: 0 }
+.editing .modelTools input { background: #161b24; border-color: var(--outline) }
+.editing .modelTools input:focus { outline: 1px solid var(--accent) }
+.listeningNote { color: var(--secondary); font-size: 13px }
 .modelPicker {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 58% 42%;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  grid-template-columns: minmax(0, 1fr) clamp(146px, 28%, 220px);
+  border: 1px solid var(--outline);
+  border-radius: 0 0 12px 12px;
   overflow: hidden;
-  background: #222935;
+  background: var(--panel);
   font-size: 13px;
 }
-#defaultPicker .modelPicker { height: clamp(180px, 100vh - 254px, 460px) }
-.modelActions { display: flex; justify-content: flex-end; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line) }
-.modelActions .primary { color: light-dark(white, #12243e); background: var(--accent); padding-inline: 18px; font-weight: 600 }
-.modelPicker .nativeAudio .groupTitle, .modelCard .cardLevel { color: #a6caff }
-.modelActions .quiet, .modelTools button { border-color: transparent }
-#defaultPicker .modelTools { flex-direction: column; align-items: stretch; margin-top: 12px }
-#defaultPicker .modelTools button { align-self: flex-start }
-#defaultPicker .modelTools input { flex: none }
-#sessionPicker .groupTitle { font-size: 11px; gap: 4px; padding-inline: 2px }
+.modelActions { display: flex; flex: none; justify-content: flex-end; gap: 10px; padding-top: 13px }
+.modelActions button { min-width: 88px; font-size: 13px; font-weight: 600; background: #262d3a; border-color: var(--outline) }
+.modelActions .primary { color: #12243e; background: var(--accent) }
+.modelActions button:enabled:hover { filter: brightness(1.15) }
+.modelPicker .nativeAudio .groupTitle { color: var(--accent) }
 .modelPicker [role="radiogroup"] {
   position: relative;
   overflow: auto;
@@ -456,7 +453,7 @@ aside small {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: #222935;
+  background: var(--panel);
   font-size: 11.5px;
   font-weight: 600;
 }
@@ -491,7 +488,7 @@ aside small {
   height: 5px;
   margin-left: auto;
   transform: translateY(-2px) rotate(-45deg);
-  border: solid #a6ceff;
+  border: solid var(--accent);
   border-width: 0 0 2px 2px;
 }
 .modelName, .levelName, .providerName {
@@ -499,7 +496,9 @@ aside small {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.providerName { display: block; color: var(--secondary); font-size: 11px }
+.providerName { margin-left: auto; max-width: 38%; color: var(--secondary); font-size: 11px }
+.modelPicker label:has(.providerName):after { margin-left: 0 }
+.modelPicker label[data-provider]:not(:has(:checked)) { padding-right: 25px }
 #sessionModel, .effort {
   display: flex;
   align-items: center;
@@ -507,8 +506,12 @@ aside small {
   gap: 7px;
 }
 #sessionModel .effort { color: #a8cafe; flex: none; max-width: 110px }
-@media (max-height: 150px) {
-  #sessionPicker .columnTitle { display: none }
+@media (max-height: 370px) {
+  .modelBrowser.editing { padding-block: 5px }
+  .editing .modelCards { padding: 5px }
+  .editing .modelCard.model-summary { padding-block: 4px }
+  .modelActions { padding-top: 5px }
+  .editing .modelTools { padding-bottom: 5px }
 }
 #recordingPanel h3 {
   border-top: 1px solid var(--line);
@@ -619,10 +622,16 @@ input[type="checkbox"] {
 #compose[inert] { opacity: .6 }
 @media (max-width: 410px) {
   #sessionModel .levelName { display: none }
-  #sessionPicker [data-provider]:before { transform: scale(.85) }
-  #sessionPicker .modelPicker { font-size: 12px; grid-template-columns: 56% 44% }
+  #sessionPicker { padding-inline: 8px }
+  #sessionPicker .providerName, #sessionPicker .cardLevel { display: none }
+  #sessionPicker .modelCards { padding: 6px; gap: 5px }
+  #sessionPicker .modelCard { padding-inline: 6px; gap: 5px; --logo: 14px }
+  #sessionPicker .cardRole { font-size: 11px }
+  #sessionPicker .modelPicker { font-size: 12px; grid-template-columns: minmax(0,1fr) 114px }
   #sessionPicker [role="radiogroup"] { padding-inline: 4px }
-  #sessionPicker label { padding-inline: 6px }
+  #sessionPicker label { padding-inline: 6px; gap: 4px }
+  #sessionPicker .modelPicker label:has(:checked):after { display: none }
+  #sessionPicker .effort { gap: 4px }
   header,
   footer {
     margin-inline: 9px;

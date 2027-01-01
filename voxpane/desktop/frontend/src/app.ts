@@ -1,6 +1,6 @@
 import { action, asset, snapshot, type Outage, type Page, type Preferences, type Settings } from "./ipc"
 import { access, bridge, gatepane, problem, showProblem, showWaiting, type Failure, type Problem, type Step, type Target } from "./connect"
-import { modelPicker, modelSummary } from "./modelPicker"
+import { modelPicker, modelSummary, type ModelChanges } from "./modelPicker"
 import { startModels } from "./start"
 import { answerDocument } from "./answer"
 import { directPdf, documentTitle, isPdf, pageTitle } from "./document"
@@ -94,10 +94,12 @@ let picking = false,
   isWindows = false,
   prefs: Preferences,
   saving = Promise.resolve()
-const defaults = modelPicker($("defaultPicker"), (model) => {
-  prefs.model = model
-  save()
-}, selectListener, { confirm: true, primaryLabel: "New conversations" })
+const defaults = modelPicker($("defaultPicker"), ({ model, listener }) => {
+  if (model) {
+    prefs.model = model
+    save(listener)
+  } else if (listener) selectModels({ listener })
+}, { primaryLabel: "New conversations" })
 $("generalTab").prepend(icon("settings"))
 $("connectionTab").prepend(icon("connections"))
 $("back").append(icon("back"))
@@ -464,6 +466,7 @@ function configure(s: Settings, opened = false) {
   $("quality").value = prefs.quality
   // While switching, the header already shows the next connection.
   $("defaultPicker").hidden = !s.models.length || !s.active || s.tray.id !== s.connectionId
+  if ($("defaultPicker").hidden) defaults.back()
   defaults.render(s.models, prefs.model || s.models[0]?.id || "", s.listeningModel, s.connectionId)
   const requested = wanted, created = !initialized
   wanted = ""
@@ -568,7 +571,7 @@ async function still() {
   return true
 }
 function modal() {
-  return sheet.dialog.open || covering
+  return sheet.dialog.open || covering || pickerOpen()
 }
 function uncover() {
   if (!modal()) document.getElementById("answer-preview")?.remove()
@@ -640,71 +643,46 @@ for (const mic of mics) {
 window.addEventListener("blur", () => release("keep"))
 const trigger = $("sessionModel")
 const compose = $("compose")
-const showStart = startModels(compose, model => selectModel("model", model), openPicker)
+const showStart = startModels(compose, model => selectModels({ model }))
 let standard = "", recent: string[] = []
 let pendingModel = 0
-function selectListener(model: string) {
-  selectModel("listeningModel", model)
-}
-// The card owns the write queue, even when the picker closes immediately.
-window.addEventListener("picker-choice", event => {
-  const { listening, model } = (event as CustomEvent).detail
-  selectModel(listening ? "listeningModel" : "model", model)
-})
-function selectModel(op: "model" | "listeningModel", model: string) {
-  // The backend accepts one model change at a time.
+function selectModels({ model, listener }: ModelChanges) {
+  // A text model can depend on the listener chosen in the same edit.
+  const connection = activeId
   pendingModel++
   saving = saving.then(async () => {
     let failure: unknown
     try {
-      await action(op, model)
+      if (connection !== activeId) return
+      if (listener) await action("listeningModel", listener)
+      if (model) await action("model", model)
     } catch (e) {
       failure = e
+    } finally {
+      pendingModel--
+      if (!pendingModel) await refresh().catch(error)
     }
-    pendingModel--
-    if (!pendingModel) await refresh().catch(error)
     if (failure) error(failure)
   })
 }
-function pickerAnchor() {
-  const rect = trigger.getBoundingClientRect()
-  return { left: rect.left, above: innerHeight - rect.top + 6, below: innerHeight - rect.bottom - 6 }
-}
-let pickerTrigger = trigger
-const pickerOpen = () => pickerTrigger.getAttribute("aria-expanded") === "true"
-window.addEventListener("choose-model", () => {
-  if (!pickerOpen() && !modal()) trigger.click()
+const panel = $("sessionPicker")
+const pickerOpen = () => !panel.hidden
+const sessionPicker = modelPicker(panel, selectModels, {
+  primaryLabel: "This conversation",
+  onClose() {
+    panel.hidden = true
+    trigger.setAttribute("aria-expanded", "false")
+    trigger.focus({ preventScroll: true })
+    layout()?.catch(error)
+  },
 })
-let openingPicker: Promise<void> | undefined
-async function closePicker() {
-  // Escape or a second click can arrive before the native window exists.
-  await openingPicker
-  if (pickerOpen()) await action("closePicker")
-}
-window.addEventListener("resize", () => {
-  if (pickerOpen() && !trigger.disabled) void action("refreshPicker", pickerAnchor())
-})
-let dismissed = -Infinity
-window.addEventListener("picker-closed", event => {
-  pickerTrigger.setAttribute("aria-expanded", "false")
-  if ((event as CustomEvent).detail) pickerTrigger.focus({ preventScroll: true })
-  else dismissed = performance.now()
-})
-// Clicking the trigger can blur the native popup before the click reaches us.
-let closing = false
-trigger.onpointerdown = () => { closing = pickerOpen() || performance.now() - dismissed < 150 }
-trigger.onclick = e => {
-  if (pickerOpen() || (e.detail && closing)) return closePicker()
-  openPicker(trigger)
-}
-function openPicker(button: HTMLButtonElement) {
-  if (trigger.disabled || pickerOpen()) return
-  pickerTrigger = button
-  button.setAttribute("aria-expanded", "true")
-  openingPicker = action("openPicker", { ...pickerAnchor(), direct: button !== trigger }).catch(e => {
-    button.setAttribute("aria-expanded", "false")
-    error(e)
-  })
+window.addEventListener("choose-model", () => trigger.click())
+trigger.onclick = () => {
+  if (sheet.dialog.open || pickerOpen() || opening || pendingModel) return
+  trigger.setAttribute("aria-expanded", "true")
+  panel.hidden = false
+  sessionPicker.openModel()
+  layout()?.then(() => sessionPicker.reveal()).catch(error)
 }
 const question = $("question")
 const asked = questions(question, answerMic, {
@@ -812,8 +790,9 @@ window.contentEvent = async (request, event) => {
       await action("view", { index, y: event.y })
       break
     case "key":
-      if (pickerOpen()) await closePicker()
-      else if (event.key === "Escape") await escape()
+      if (pickerOpen()) {
+        if (event.key === "Escape") sessionPicker.back()
+      } else if (event.key === "Escape") await escape()
       else if (event.key === "ArrowLeft") browse(-1)
       else if (event.key === "ArrowRight") browse(1)
       break
@@ -854,7 +833,7 @@ function resizeWindow() {
     : $("waiting").hidden && !vacant ? displayed?.height || compose.scrollHeight : 190
   const content = asked.covers ? Math.max(page, asked.height + 32) : page + asked.height
   const height = Math.max(sheet.dialog.open ? 320 : 0, top + Math.max(bottom, content + footerHeight()))
-  const value = { index: current, height, top, bottom, modal, page: newPage }
+  const value = { index: current, height, top, bottom, modal, page: newPage, picker: pickerOpen() }
   newPage = false
   return action("layout", value)
 }
@@ -893,6 +872,7 @@ async function escape() {
   return leave()
 }
 function browse(delta: number) {
+  if (pickerOpen()) return
   if (following()) {
     if (delta > 0) return
     watching = false
@@ -931,7 +911,7 @@ function keys(e: KeyboardEvent) {
   if (e.key === "Escape") {
     e.preventDefault()
     if (!e.repeat) {
-      if (pickerOpen()) return closePicker()
+      if (pickerOpen()) return sessionPicker.back()
       if (menu.matches(":popover-open")) return menu.hidePopover()
       if (initialized && (defaults.back() || back())) return
       if (initialized) closeWindow()
@@ -939,6 +919,7 @@ function keys(e: KeyboardEvent) {
     }
     return
   }
+  if (pickerOpen()) return
   const step = keyStep(e)
   if (step !== undefined && !initialized) {
     e.preventDefault()
@@ -1069,11 +1050,11 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   count = s.count
   updateNavigation()
   trigger.disabled = !s.connected || !conversation || !s.models.length || s.stopping
-  if (trigger.disabled && pickerOpen()) void closePicker()
+  if (trigger.disabled && pickerOpen()) sessionPicker.back()
   if (!pendingModel) {
     trigger.title = s.composing ? `Model for this conversation: ${s.model}` : `Session: ${s.model}\nAnswer: ${s.page?.model || s.model}`
     modelSummary(trigger, s.models, s.model)
-    if (pickerOpen() && !trigger.disabled) void action("refreshPicker", pickerAnchor())
+    sessionPicker.render(s.models, s.model, s.listeningModel, s.session ?? "")
   }
   if (s.page?.html != null) {
     await display({ html: s.page.html }, current, request)
@@ -1085,6 +1066,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   if (request === revision) asked.render(s.question, count > 0)
 }
 async function closeWindow() {
+  sessionPicker.back()
   await saving
   await action("close")
 }
@@ -1173,7 +1155,7 @@ document.addEventListener(
   },
   true,
 )
-function save() {
+function save(listener?: string) {
   prefs = {
     ...prefs,
     mic: $("mic").options.length ? $("mic").value : prefs.mic,
@@ -1182,8 +1164,13 @@ function save() {
   }
   gestures()
   const next = { ...prefs }
+  const connection = activeId
   saving = saving
-    .then(() => action("save", next))
+    .then(async () => {
+      if (connection !== activeId) return
+      if (listener) await action("listeningModel", listener)
+      if (connection === activeId) await action("save", next)
+    })
     .then(() => {
       $("status").textContent = ""
     })

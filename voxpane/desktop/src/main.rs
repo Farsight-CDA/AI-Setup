@@ -128,8 +128,7 @@ struct Card {
 
 #[derive(Default)]
 struct View {
-    picker: Option<windows::picker::Anchor>,
-    levels: [HashMap<String, String>; 2],
+    before_picker: Option<windows::PickerLayout>,
     // The pin mode from the settings. None means "When ready".
     fixed_pin: Option<bool>,
     // The user's choice, until the mode arrives at the same state.

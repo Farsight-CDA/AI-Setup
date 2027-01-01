@@ -4652,7 +4652,6 @@ dependencies = [
  "cpal",
  "dirs 7.0.0",
  "futures-util",
- "gdk",
  "gtk",
  "ogg",
  "open",

@@ -45,7 +45,6 @@ fn main() {
         "ui/android.html",
         "ui/android.css",
         "ui/attachments.css",
-        "ui/picker.html",
         "ui/picker.css",
         "ui/question.css",
         "ui/progress.css",

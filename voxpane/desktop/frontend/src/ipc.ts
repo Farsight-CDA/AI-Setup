@@ -116,12 +116,7 @@ interface Insets {
 
 type View = { index: number; y: number }
 type Asset = { index: number; path: string }
-type PickerAnchor = { left: number; above: number; below: number }
 type Actions = {
-  openPicker: [anchor: PickerAnchor & { direct: boolean }]
-  refreshPicker: [anchor: PickerAnchor]
-  closePicker: []
-  pickerSize: [size: { height: number; margin: number }]
   answerPreview: []
   mouseHold: [draft: import("./question").Draft | null]
   press: [draft: import("./question").Draft | null]
@@ -151,7 +146,7 @@ type Actions = {
   content: [event: ContentEvent & { path: string }]
   display: [page: Page & View & Insets & { revision: number; hash: string | null }]
   view: [position: View]
-  layout: [size: Insets & { index: number; height: number; page: boolean }]
+  layout: [size: Insets & { index: number; height: number; page: boolean; picker: boolean }]
   download: [asset: Asset]
   link: [url: string]
   resume: [index: number]

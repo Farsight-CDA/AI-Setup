@@ -31,7 +31,7 @@ body.settings {
 #settings button.primary { background:var(--accent); color:#08272d; border-color:transparent }
 #settings button.primary:enabled:hover { filter:brightness(1.08) }
 #settings button.primary:disabled { opacity:.4 }
-#currentConnection, #profiles, #switchMenu, #settings .modelCards, #settings label.launch {
+#currentConnection, #profiles, #switchMenu, #defaultPicker:not(.editing) .modelCards, #settings label.launch {
   border:1px solid var(--line); border-radius:12px; background:var(--tint); overflow:hidden;
 }
 #settings .profile { display:flex; align-items:center; gap:12px; margin:0; padding:10px 14px; min-height:61px; text-align:left }
@@ -56,7 +56,6 @@ body.settings {
 #settings #switch:enabled:hover { background:color-mix(in srgb,var(--tone) 16%,var(--paper)) }
 #settings #switch .symbol { color:var(--tone); animation:none }
 #settings #switch b { font-size:16px }
-#settings .modelCards { border:0; border-top:1px solid var(--line); border-radius:0 }
 #switchMenu { position:fixed; inset:auto; margin:0; padding:0; color:var(--ink); background:#2a3040; border-color:#4a5266;
   max-height:60vh; overflow-y:auto; scrollbar-width:thin; box-shadow:0 14px 34px #000a }
 #settings #switchMenu .profile { min-height:52px }
@@ -94,26 +93,20 @@ body.settings {
 #settings .connectView summary { font-weight:400 }
 #currentConnection:has(> #switch[hidden]) { display:none }
 #settings .profile .failed { color:#ffba73 }
-#settings .modelCards { gap:0 }
-#settings .modelCard { border:0; border-radius:0; min-height:75px }
-#settings .modelCard + .modelCard { border-top:1px solid var(--line) }
+#defaultPicker:not(.editing) .modelCards { gap:0; border:0; border-top:1px solid var(--line); border-radius:0 }
+#defaultPicker:not(.editing) .modelCard { border:0; border-radius:0; min-height:75px }
+#defaultPicker:not(.editing) .modelCard + .modelCard { border-top:1px solid var(--line) }
 #settings .modelCard .cardLevel { color:var(--accent) }
-#current:has(.modelTools:not([hidden])) > :not(#currentConnection),
-#currentConnection:has(.modelTools:not([hidden])) > :not(#defaultPicker) { display:none }
-:is(#currentConnection, #defaultPicker):has(.modelTools:not([hidden])) { height:100% }
-#currentConnection:has(.modelTools:not([hidden])) { border:0; border-radius:0; background:transparent }
-#defaultPicker .modelTools { margin-top:0 }
-#defaultPicker .modelPicker { min-height:0; height:auto; flex:1; display:flex; flex-direction:column; background:var(--tint) }
-#defaultPicker [role=radiogroup] { flex:1 }
-#defaultPicker [role=radiogroup] + div {
-  display:flex; align-items:center; flex-wrap:wrap; gap:4px; padding:7px; flex:none; border:none; border-top:1px solid var(--line);
-  max-height:40%;
-}
-#defaultPicker .columnTitle { display:none }
-#defaultPicker [role=radiogroup] + div label { flex:1; justify-content:center; padding:6px }
-#defaultPicker [role=radiogroup] + div label:has(:checked) { background:#28434c; color:var(--accent) }
-#defaultPicker .modelActions { border-top:0; padding:0 }
-#defaultPicker .modelPicker .nativeAudio .groupTitle { color:var(--accent) }
+#settings:has(#defaultPicker.editing) { grid-template-columns:minmax(0,1fr) }
+#settings:has(#defaultPicker.editing) aside,
+#current:has(.editing) > :not(#currentConnection),
+#currentConnection:has(.editing) > :not(#defaultPicker) { display:none }
+#settings #current:has(.editing) { padding:0 }
+#currentConnection:has(.editing) { height:100%; border:0; border-radius:0; background:transparent }
+#defaultPicker.editing { height:100% }
+#defaultPicker .modelPicker label:has(:checked) { background:#28434c; color:var(--accent) }
+#defaultPicker .modelActions button { width:auto; padding:7px 10px; color:var(--ink); background:var(--tint); border:1px solid var(--outline) }
+#defaultPicker .modelActions .primary { background:var(--accent); color:#08272d }
 #settings label.launch { margin:0; padding:14px; color:var(--ink) }
 #settings label.launch input { width:17px; height:17px }
 #settings #recordingPanel h3 { padding-top:0; border:0 }

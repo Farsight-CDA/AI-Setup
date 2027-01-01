@@ -202,19 +202,23 @@ async function loadRecentModels() {
 let editing: { id: string; models: Model[] } | undefined
 let pendingChanges = 0
 let writes = Promise.resolve()
-const defaults = modelPicker(el("defaultPicker"), value => saveChoice("", value), value => saveChoice("", value, true), {
+const defaults = modelPicker(el("defaultPicker"), ({ model, listener }) => {
+  if (model) saveChoice("", model)
+  if (listener) saveChoice("", listener, true)
+}, {
   primaryLabel: "New conversations",
   header: {
     title: el("defaultTitle"), back: button("backDefaults"),
     subtitle: listening => `${profiles.find(p => p.id === profile)?.name} · ${listening ? "All conversations" : "New conversations"}`,
   },
 })
-const sessionPicker = modelPicker(el("sessionPicker"), value => {
+const sessionPicker = modelPicker(el("sessionPicker"), ({ model, listener }) => {
   if (!editing) return
-  if (editing.id) saveChoice(editing.id, value)
-  else selectModel(value)
-}, value => {
-  if (editing?.id) saveChoice(editing.id, value, true)
+  if (model) {
+    if (editing.id) saveChoice(editing.id, model)
+    else selectModel(model)
+  }
+  if (listener && editing.id) saveChoice(editing.id, listener, true)
 }, {
   header: { title: el("detailTitle"), back: button("backModels") },
 })
