@@ -1,5 +1,6 @@
 import { action, type Model } from "./ipc"
 import { modelPicker } from "./modelPicker"
+import { startCatalog } from "./start"
 
 type Selection = {
   session: string
@@ -8,7 +9,8 @@ type Selection = {
   listeningModel: string
   levels: Record<string, string>[]
 }
-if ((window as Window & { opaquePicker?: boolean }).opaquePicker) document.documentElement.classList.add("opaque")
+const popup = window as Window & { opaquePicker?: boolean; directPicker?: boolean }
+if (popup.opaquePicker) document.documentElement.classList.add("opaque")
 let revision = 0
 let height = 0
 function choose(op: "model" | "listeningModel", model: string) {
@@ -30,9 +32,11 @@ window.refresh = async () => {
   const request = ++revision
   const s = await window.__TAURI_INTERNALS__.invoke<Selection>("snapshot", { index: null, shown: null })
   if (request !== revision) return
-  picker.render(s.models, s.model, s.listeningModel, s.session, s.levels)
+  const models = popup.directPicker ? startCatalog(s.models, s.listeningModel) : s.models
+  picker.render(models, s.model, s.listeningModel, s.session, s.levels)
   if (!height) {
-    document.querySelector<HTMLButtonElement>(".modelCard")!.focus({ preventScroll: true })
+    if (popup.directPicker) picker.openModel()
+    else document.querySelector<HTMLButtonElement>(".modelCard")!.focus({ preventScroll: true })
     fit()
     new ResizeObserver(fit).observe(panel)
   }

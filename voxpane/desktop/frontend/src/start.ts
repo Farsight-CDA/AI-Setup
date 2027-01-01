@@ -10,9 +10,26 @@ type Choices = {
   listener: string
 }
 
+// Without a listening model, text models cannot start a conversation.
+export function startCatalog(models: Model[], listener: string) {
+  const [id, level] = listener.split("#")
+  const listens = models.some(m => m.audio && m.id === id && (!level || m.variants.includes(level)))
+  return listens ? models : models.filter(m => m.audio)
+}
+
 // A new conversation has nothing to show yet. Offer the models to start it with.
-export function startModels(root: HTMLElement, choose: (choice: string) => void) {
+export function startModels(root: HTMLElement, choose: (choice: string) => void, browse: (button: HTMLButtonElement) => void) {
   let last = ""
+  const recentRows = document.createElement("div")
+  recentRows.setAttribute("role", "radiogroup")
+  recentRows.setAttribute("aria-label", "Model for this conversation")
+  const other = document.createElement("button")
+  other.type = "button"
+  other.className = "otherModels"
+  other.textContent = "Other models…"
+  other.setAttribute("aria-haspopup", "dialog")
+  other.onclick = () => browse(other)
+  root.append(span("startTitle", "Model for this conversation"), recentRows, other)
 
   function row({ models, selected }: Choices, choice: string) {
     const [id, variant = ""] = choice.split("#")
@@ -44,25 +61,24 @@ export function startModels(root: HTMLElement, choose: (choice: string) => void)
     last = key
     const { models, recent, standard, listener, selected } = choices
     const model = (choice: string) => choice.split("#")[0]
-    const [listenerId, level] = listener.split("#")
-    const listens = models.some(m => m.audio && m.id === listenerId && (!level || m.variants.includes(level)))
-    // Without a listening model, text models cannot start a conversation.
+    const available = startCatalog(models, listener)
     const usable = (choice: string) => {
       const [id, variant] = choice.split("#")
-      return models.some(m => m.id === id && (!variant || m.variants.includes(variant)) && (m.audio || listens || choice === standard))
+      const catalog = choice === standard ? models : available
+      return catalog.some(m => m.id === id && (!variant || m.variants.includes(variant)))
     }
     // The preselected model is always in the list, with the level it will use.
     const list = recent.map(choice => model(choice) === model(standard) ? standard : choice)
     if (!list.includes(standard)) list.unshift(standard)
-    // The full desktop picker can select another model or reasoning level.
+    // The full picker can select another model or reasoning level.
     if (!list.includes(selected)) {
       const index = list.findIndex(choice => model(choice) === model(selected))
       if (index < 0) list.push(selected)
       else list[index] = selected
     }
-    const focused = root.contains(document.activeElement)
-    root.replaceChildren(span("startTitle", "Model for this conversation"),
-      ...list.filter(usable).map(choice => row(choices, choice)))
-    if (focused) root.querySelector<HTMLInputElement>("input:checked")?.focus({ preventScroll: true })
+    const focused = recentRows.contains(document.activeElement)
+    recentRows.replaceChildren(...list.filter(usable).map(choice => row(choices, choice)))
+    other.disabled = !available.length
+    if (focused) recentRows.querySelector<HTMLInputElement>("input:checked")?.focus({ preventScroll: true })
   }
 }

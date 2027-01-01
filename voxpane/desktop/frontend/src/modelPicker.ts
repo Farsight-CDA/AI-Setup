@@ -146,12 +146,13 @@ export function modelPicker(root: HTMLElement, change: (value: string) => void, 
   let listening = false, open = false
   let catalog: Model[] = [], main = "", listener = ""
 
-  function navigate(next: boolean) {
+  function navigate(next: boolean, backLabel = "Back to model cards") {
     open = true
     listening = next
     search.value = query = ""
     render(catalog, main, listener, connection)
     reveal()
+    if (header && !header.subtitle) header.back.setAttribute("aria-label", backLabel)
     ;(header?.back ?? nav).focus({ preventScroll: true })
   }
   nav.onclick = () => back()
@@ -206,7 +207,7 @@ export function modelPicker(root: HTMLElement, change: (value: string) => void, 
       header.title.textContent = open ? title : ""
       const subtitle = header.subtitle?.(listening) ?? (listening ? "For all conversations on this connection" : "")
       if (open && subtitle) header.title.append(span("cardRole", subtitle))
-      if (!header.subtitle) header.back.setAttribute("aria-label", open ? "Back to model cards" : "Back to conversations")
+      if (!header.subtitle && !open) header.back.setAttribute("aria-label", "Back to conversations")
       nav.hidden = true
     }
     nav.textContent = (confirm ? "‹ Back   /   " : "‹ ") + title
@@ -287,5 +288,5 @@ export function modelPicker(root: HTMLElement, change: (value: string) => void, 
       group.scrollTop = row ? row.offsetTop - (group.clientHeight - row.offsetHeight) / 2 : 0
     }
   }
-  return { render, reveal, back }
+  return { render, reveal, back, openModel: (backLabel?: string) => navigate(false, backLabel) }
 }

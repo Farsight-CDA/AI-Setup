@@ -12,6 +12,8 @@ pub struct Anchor {
     left: f64,
     above: f64,
     below: f64,
+    #[serde(default)]
+    direct: bool,
     #[serde(skip)]
     height: u32,
     #[serde(skip)]
@@ -115,7 +117,7 @@ pub async fn anchor(owner: &Popup, mut anchor: Anchor, open: bool) -> Result<()>
     let (tx, rx) = tokio::sync::oneshot::channel();
     let parent = owner.clone();
     app.run_on_main_thread(move || {
-        let _ = tx.send(create(&parent, &id));
+        let _ = tx.send(create(&parent, &id, anchor.direct));
     })?;
     if let Err(e) = rx.await? {
         if let Some(card) = state(app).cards.get_mut(label) {
@@ -126,7 +128,7 @@ pub async fn anchor(owner: &Popup, mut anchor: Anchor, open: bool) -> Result<()>
     Ok(())
 }
 
-fn create(owner: &Popup, id: &str) -> Result<()> {
+fn create(owner: &Popup, id: &str, direct: bool) -> Result<()> {
     let app = owner.app_handle();
     #[cfg(target_os = "linux")]
     let transparent = gdk::Screen::default().is_some_and(|screen| screen.is_composited());
@@ -139,7 +141,10 @@ fn create(owner: &Popup, id: &str) -> Result<()> {
         .resizable(cfg!(target_os = "linux"))
         .skip_taskbar(true)
         .transparent(transparent)
-        .initialization_script(format!("window.opaquePicker={}", !transparent))
+        .initialization_script(format!(
+            "window.opaquePicker={};window.directPicker={direct}",
+            !transparent
+        ))
         .shadow(false)
         .visible(false)
         .inner_size(WIDTH, 240.);

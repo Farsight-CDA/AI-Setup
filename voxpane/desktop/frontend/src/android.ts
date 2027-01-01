@@ -9,7 +9,7 @@ import { showElsewhere } from "./approval"
 import { uploads, type Upload } from "./upload"
 import { countdown, duration, onTryAgain, showProgress, type Progress, type TurnFailure } from "./progress"
 import { modelPicker, modelSummary } from "./modelPicker"
-import { startModels } from "./start"
+import { startCatalog, startModels } from "./start"
 import { access, bridge, gatepane, problem, showProblem, showWaiting as showTarget, buttons, type ModelFailure, type Step } from "./connect"
 import { icon } from "./statusIcon"
 import { zoomable } from "./zoom"
@@ -180,7 +180,11 @@ function selectModel(choice: string) {
 }
 
 let recentModels: string[] | undefined
-const showStart = startModels(el("start"), selectModel)
+const showStart = startModels(el("start"), selectModel, () => {
+  editModels("", "New conversation", startCatalog(models, listener))
+  openMenu()
+  sessionPicker.openModel("Back to new conversation")
+})
 function renderStart() {
   const visible = !current && recentModels && !upload.current
   showStart(visible ? { models, recent: recentModels!, standard: defaultModel, selected: choices.get("") || defaultModel, listener } : null)
@@ -195,7 +199,7 @@ async function loadRecentModels() {
   renderStart()
 }
 
-let editing = ""
+let editing: { id: string; models: Model[] } | undefined
 let pendingChanges = 0
 let writes = Promise.resolve()
 const defaults = modelPicker(el("defaultPicker"), value => saveChoice("", value), value => saveChoice("", value, true), {
@@ -205,13 +209,19 @@ const defaults = modelPicker(el("defaultPicker"), value => saveChoice("", value)
     subtitle: listening => `${profiles.find(p => p.id === profile)?.name} · ${listening ? "All conversations" : "New conversations"}`,
   },
 })
-const sessionPicker = modelPicker(el("sessionPicker"), value => saveChoice(editing, value), value => saveChoice(editing, value, true), {
+const sessionPicker = modelPicker(el("sessionPicker"), value => {
+  if (!editing) return
+  if (editing.id) saveChoice(editing.id, value)
+  else selectModel(value)
+}, value => {
+  if (editing?.id) saveChoice(editing.id, value, true)
+}, {
   header: { title: el("detailTitle"), back: button("backModels") },
 })
 
 function renderModels() {
   defaults.render(models, defaultModel, listener, profile)
-  if (editing) sessionPicker.render(models, choices.get(editing) || "", listener, editing)
+  if (editing) sessionPicker.render(editing.models, choices.get(editing.id) || "", listener, editing.id || profile)
   renderStart()
 }
 
@@ -829,30 +839,32 @@ function sessionOptions(item: HTMLElement, id: string, title: string) {
     summary.textContent = "Model unavailable"
     edit.disabled = true
   }
-  edit.onclick = () => {
-    if (busy) return
-    editing = id
-    menu.setAttribute("aria-labelledby", "editorTitle")
-    el("editingTitle").textContent = title
-    el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = true
-    el("editor").hidden = false
-    el("sessionError").textContent = ""
-    renderModels()
-    button("backModels").focus()
-  }
+  edit.onclick = () => { if (!busy) editModels(id, title, models) }
+}
+
+function editModels(id: string, title: string, catalog: Model[]) {
+  editing = { id, models: catalog }
+  menu.setAttribute("aria-labelledby", "editorTitle")
+  el("editingTitle").textContent = title
+  el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = true
+  el("editor").hidden = false
+  el("sessionError").textContent = ""
+  renderModels()
+  button("backModels").focus()
 }
 
 function leavePicker() {
   if (!editing) return
   sessionPicker.back()
-  editing = ""
+  editing = undefined
   menu.setAttribute("aria-labelledby", "menu-title")
   el("editor").hidden = true
   el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = false
   if (menu.open) renderSessions()
 }
 function backModels() {
-  if (!sessionPicker.back()) leavePicker()
+  if (editing?.id === "") menu.close()
+  else if (!sessionPicker.back()) leavePicker()
 }
 button("backModels").onclick = backModels
 button("doneModels").onclick = () => {

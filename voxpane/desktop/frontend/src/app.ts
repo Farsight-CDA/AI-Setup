@@ -626,7 +626,7 @@ for (const mic of mics) {
 window.addEventListener("blur", () => release("keep"))
 const trigger = $("sessionModel")
 const compose = $("compose")
-const showStart = startModels(compose, model => selectModel("model", model))
+const showStart = startModels(compose, model => selectModel("model", model), openPicker)
 let standard = "", recent: string[] = []
 let pendingModel = 0
 function selectListener(model: string) {
@@ -656,7 +656,8 @@ function pickerAnchor() {
   const rect = trigger.getBoundingClientRect()
   return { left: rect.left, above: innerHeight - rect.top + 6, below: innerHeight - rect.bottom - 6 }
 }
-const pickerOpen = () => trigger.getAttribute("aria-expanded") === "true"
+let pickerTrigger = trigger
+const pickerOpen = () => pickerTrigger.getAttribute("aria-expanded") === "true"
 window.addEventListener("choose-model", () => {
   if (!pickerOpen() && !modal()) trigger.click()
 })
@@ -671,8 +672,8 @@ window.addEventListener("resize", () => {
 })
 let dismissed = -Infinity
 window.addEventListener("picker-closed", event => {
-  trigger.setAttribute("aria-expanded", "false")
-  if ((event as CustomEvent).detail) trigger.focus({ preventScroll: true })
+  pickerTrigger.setAttribute("aria-expanded", "false")
+  if ((event as CustomEvent).detail) pickerTrigger.focus({ preventScroll: true })
   else dismissed = performance.now()
 })
 // Clicking the trigger can blur the native popup before the click reaches us.
@@ -680,9 +681,14 @@ let closing = false
 trigger.onpointerdown = () => { closing = pickerOpen() || performance.now() - dismissed < 150 }
 trigger.onclick = e => {
   if (pickerOpen() || (e.detail && closing)) return closePicker()
-  trigger.setAttribute("aria-expanded", "true")
-  openingPicker = action("openPicker", pickerAnchor()).catch(e => {
-    trigger.setAttribute("aria-expanded", "false")
+  openPicker(trigger)
+}
+function openPicker(button: HTMLButtonElement) {
+  if (trigger.disabled || pickerOpen()) return
+  pickerTrigger = button
+  button.setAttribute("aria-expanded", "true")
+  openingPicker = action("openPicker", { ...pickerAnchor(), direct: button !== trigger }).catch(e => {
+    button.setAttribute("aria-expanded", "false")
     error(e)
   })
 }

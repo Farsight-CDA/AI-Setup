@@ -118,7 +118,7 @@ type View = { index: number; y: number }
 type Asset = { index: number; path: string }
 type PickerAnchor = { left: number; above: number; below: number }
 type Actions = {
-  openPicker: [anchor: PickerAnchor]
+  openPicker: [anchor: PickerAnchor & { direct: boolean }]
   refreshPicker: [anchor: PickerAnchor]
   closePicker: []
   pickerSize: [size: { height: number; margin: number }]
