@@ -1,13 +1,17 @@
 use crate::profiles::{Profile, Profiles};
 use crate::{
     approvals::{self, Sign, Signer},
-    client::{startup::ModelFailure, Client},
+    client::{startup::ModelFailure, version::Versions, Client},
     state, tray, update, windows,
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
-use std::{fs, path::PathBuf, time::Instant};
+use std::{
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
@@ -34,6 +38,95 @@ pub struct Progress {
     pub last: String,
     pub failure: Option<Failure>,
     pub pairing: Pairing,
+    // Kept out of Failure, which is sent to the webview and tray.
+    prompt: Option<VersionPrompt>,
+}
+
+// A saved connection has already been unlocked when the version check runs.
+// Only an explicit "Connect anyway" can continue that one attempt.
+struct VersionPrompt {
+    profile: String,
+    plugin: String,
+    server: String,
+    token: Zeroizing<String>,
+    expires: Instant,
+}
+
+impl Progress {
+    fn pause(
+        &mut self,
+        versions: &Versions,
+        server: String,
+        token: Zeroizing<String>,
+    ) -> Option<Instant> {
+        let attempt = self.pending.as_ref()?;
+        if attempt.settings_closed || attempt.cancel.is_none() || !versions.compatible {
+            return None;
+        }
+        let expires = Instant::now() + Duration::from_secs(60);
+        self.prompt = Some(VersionPrompt {
+            profile: attempt.id.clone(),
+            plugin: versions.plugin.clone()?,
+            server,
+            token,
+            expires,
+        });
+        Some(expires)
+    }
+
+    fn resume(
+        &mut self,
+        op: &str,
+        id: &str,
+        accepted: Option<&str>,
+    ) -> Option<(String, Zeroizing<String>)> {
+        let prompt = self.prompt.take()?;
+        (op == "select"
+            && prompt.profile == id
+            && Some(prompt.plugin.as_str()) == accepted
+            && Instant::now() < prompt.expires)
+            .then_some((prompt.server, prompt.token))
+    }
+
+    pub fn settings_closed(&mut self) {
+        self.prompt = None;
+        // A connection can finish in the tray, but must not leave a new prompt behind.
+        if let Some(attempt) = &mut self.pending {
+            attempt.settings_closed = true;
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.prompt = None;
+        let tx = self
+            .pending
+            .as_mut()
+            .and_then(|p| p.cancel.take())
+            .or_else(|| self.pairing.cancel.take());
+        if let Some(tx) = tx {
+            let _ = tx.send(());
+        }
+    }
+}
+
+fn pause_for_version(
+    app: &AppHandle,
+    versions: &Versions,
+    server: String,
+    token: Zeroizing<String>,
+) {
+    let Some(expires) = state(app).progress.pause(versions, server, token) else {
+        return;
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep_until(expires.into()).await;
+        // A later attempt may already be waiting for its own confirmation.
+        state(&app)
+            .progress
+            .prompt
+            .take_if(|p| p.expires == expires);
+    });
 }
 
 // The tray only knows saved connections. Settings shows the progress of a new one.
@@ -47,6 +140,7 @@ pub struct Attempt {
     pub id: String,
     pub retry: Option<Instant>,
     pub cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    settings_closed: bool,
 }
 
 #[derive(Serialize)]
@@ -104,14 +198,7 @@ impl Failure {
 }
 
 pub fn cancel(app: &AppHandle) {
-    let mut s = state(app);
-    let pending = s.progress.pending.as_mut();
-    let tx = pending
-        .and_then(|p| p.cancel.take())
-        .or_else(|| s.progress.pairing.cancel.take());
-    if let Some(tx) = tx {
-        let _ = tx.send(());
-    }
+    state(app).progress.cancel();
 }
 
 fn retrying(app: &AppHandle, delay: Option<std::time::Duration>) {
@@ -352,6 +439,10 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
         .context("Connection setup in progress")?;
     let id = value["id"].as_str().unwrap_or_default();
     let input_name = value["name"].as_str().unwrap_or_default();
+    // A profile's previously saved acceptance must never stand in for a click.
+    let unlocked = state(app)
+        .progress
+        .resume(op, id, value["accepted"].as_str());
     let mut profiles = state(app).profiles.clone();
     if op == "sessionOnly" {
         let mut s = state(app);
@@ -496,6 +587,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
                 id: id.into(),
                 retry: None,
                 cancel: None,
+                settings_closed: false,
             });
             s.progress.failure = None;
             s.notice = None;
@@ -504,8 +596,9 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
             windows::notify_cards(app);
         }
         let prepare = async {
-            let (server, token) = match op {
-                "pair" => {
+            let (server, token) = match (op, unlocked) {
+                ("select", Some(login)) => login,
+                ("pair", _) => {
                     let link = value["link"].as_str().context("Missing link")?;
                     let sign = signer(app, "settings");
                     tokio::select! {
@@ -515,7 +608,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
                     }
                 }
                 #[cfg(windows)]
-                "select" => {
+                ("select", None) => {
                     let hwnd = settings_hwnd(app)?;
                     let vault = crate::vault::Vault::load(&config.slot(id)?)?;
                     tauri::async_runtime::spawn_blocking(move || {
@@ -535,10 +628,18 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
                 }
                 tray::refresh(app);
             }
-            let catalog = tokio::select! {
+            let catalog = match tokio::select! {
                 biased;
                 _ = &mut cancelled => return Ok(None),
-                result = api.load_models(&accepted, |delay| retrying(app, delay)) => result?,
+                result = api.load_models(&accepted, |delay| retrying(app, delay)) => result,
+            } {
+                Ok(catalog) => catalog,
+                Err(error) => {
+                    if let Some(versions) = error.versions.as_ref().filter(|_| op == "select") {
+                        pause_for_version(app, versions, server, token);
+                    }
+                    return Err(error.into());
+                }
             };
             let profile = target
                 .as_ref()
@@ -685,4 +786,82 @@ pub fn disconnected(app: &AppHandle, error: &anyhow::Error) {
     crate::cache::forget(app, &profile);
     tray::refresh(app);
     windows::notify_cards(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attempt() -> Progress {
+        Progress {
+            pending: Some(Attempt {
+                id: "primary".into(),
+                retry: None,
+                cancel: Some(tokio::sync::oneshot::channel().0),
+                settings_closed: false,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn mismatch(progress: &mut Progress, compatible: bool) -> Option<Instant> {
+        let versions = Versions {
+            app: "0.12.3",
+            plugin: Some("0.12.2".into()),
+            older: "plugin",
+            compatible,
+        };
+        progress.pause(&versions, "server".into(), Zeroizing::new("token".into()))
+    }
+
+    fn paused() -> Progress {
+        let mut progress = attempt();
+        assert!(mismatch(&mut progress, true).is_some());
+        // The switch guard releases the in-flight attempt before the user responds.
+        progress.pending = None;
+        progress
+    }
+
+    #[test]
+    fn connect_anyway_reuses_the_unlocked_login_once() {
+        let mut progress = paused();
+        let resume = |p: &mut Progress| p.resume("select", "primary", Some("0.12.2"));
+        let (server, token) = resume(&mut progress).unwrap();
+        assert_eq!(server, "server");
+        assert_eq!(*token, "token");
+        assert!(resume(&mut progress).is_none());
+    }
+
+    #[test]
+    fn only_the_displayed_version_and_profile_can_resume() {
+        for (op, id, accepted) in [
+            ("select", "primary", None),
+            ("select", "primary", Some("0.12.1")),
+            ("select", "other", Some("0.12.2")),
+            ("pair", "primary", Some("0.12.2")),
+            ("disconnect", "", None),
+        ] {
+            let mut progress = paused();
+            assert!(progress.resume(op, id, accepted).is_none());
+            assert!(progress.prompt.is_none());
+        }
+        let mut progress = paused();
+        progress.prompt.as_mut().unwrap().expires = Instant::now();
+        assert!(progress
+            .resume("select", "primary", Some("0.12.2"))
+            .is_none());
+    }
+
+    #[test]
+    fn cancellation_and_close_also_cover_late_version_responses() {
+        for stop in [Progress::cancel, Progress::settings_closed] {
+            let mut progress = paused();
+            stop(&mut progress);
+            assert!(progress.prompt.is_none());
+            let mut progress = attempt();
+            stop(&mut progress);
+            assert!(mismatch(&mut progress, true).is_none());
+        }
+        assert!(mismatch(&mut attempt(), false).is_none());
+    }
 }

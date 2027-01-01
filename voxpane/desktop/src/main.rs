@@ -1068,6 +1068,9 @@ fn main() {
             if matches!(event, tauri::WindowEvent::Focused(true)) {
                 cache::foreground(window.app_handle(), true);
             }
+            if window.label() == "settings" && matches!(event, tauri::WindowEvent::Destroyed) {
+                state(window.app_handle()).progress.settings_closed();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             recording_caption,
