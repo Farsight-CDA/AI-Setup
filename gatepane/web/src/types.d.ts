@@ -11,6 +11,7 @@ export interface ListEntry {
   service_title: string;
   summary: string;
   created_at: string;
+  expires_at: string;
   note: string | null;
   // The approval needs a security key.
   strict: boolean;

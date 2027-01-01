@@ -1,7 +1,7 @@
 :root {
   --bg: #f4f6f7; --panel: #fff; --raise: #e9edf0; --line: #dbe0e4; --text: #171b1e; --quiet: #5b6670; --go: #17694b; --on: #fff;
   --key: #8a5a00; --key-fill: #e9b85a; --on-key: #251900; --bad: #a5281f; --focus: #2f6fc0;
-  --logo: #d5e6f5; --logo-text: #1f4c72; --said: #eaf2f9; --said-line: #4b7fb0; --mark: #ffd9d4;
+  --logo: #d5e6f5; --logo-text: #1f4c72; --mark: #ffd9d4;
   --allow: #d5eee3; --allow-text: #11543b; --tap: #d8e6fb; --tap-text: #1d4a86; --yubikey: #fbe9c0; --yubikey-text: #684400; --deny: #dde2e6;
   --name: #1f5c99; --string: #17694b; --value: #9a4a00;
 }
@@ -9,7 +9,7 @@
   :root {
     --bg: #0e1113; --panel: #171b1e; --raise: #20262a; --line: #2a3136; --text: #eceff1; --quiet: #96a1aa; --go: #5cc89a; --on: #08170f;
     --key: #e9b85a; --bad: #ef8a80; --focus: #8db8f5;
-    --logo: #24455f; --logo-text: #cfe6fb; --said: #18222b; --mark: #6b2a24;
+    --logo: #24455f; --logo-text: #cfe6fb; --mark: #6b2a24;
     --allow: #1d4635; --allow-text: #a9efcd; --tap: #233f63; --tap-text: #cde1fd; --yubikey: #50401a; --yubikey-text: #f9dca0; --deny: #343c42;
     --name: #86bdf0; --string: #8fd6b4; --value: #f0b37a;
   }
@@ -60,15 +60,8 @@ input[type=text], select { font: inherit; min-height: 44px; padding: 0 14px; bor
 .card { display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; }
 a.card:hover { border-color: var(--quiet); }
 .card h3 { margin-top: 10px; }
-.from { display: flex; align-items: center; gap: 10px; color: var(--quiet); font-size: 14px; }
-.from .needs { margin-left: auto; display: flex; gap: 6px; align-items: center; color: var(--key); }
-.from .needs svg { width: 17px; height: 17px; }
 .logo { width: 30px; height: 30px; border-radius: 9px; background: var(--logo); color: var(--logo-text); display: grid; place-items: center; font-weight: 650; font-size: 14px; flex: none; }
 .logo.big { width: 46px; height: 46px; border-radius: 13px; font-size: 20px; }
-.said { border-left: 3px solid var(--said-line); background: var(--said); border-radius: 0 12px 12px 0; padding: 11px 15px; }
-.said small { display: block; color: var(--quiet); font-size: 13px; }
-.card .said { margin-top: 14px; }
-.title { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 pre { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 15px 17px; font: 13px/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .name { color: var(--name); }
 .string { color: var(--string); }

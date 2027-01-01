@@ -22,6 +22,11 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props =
 const ICONS = {
   key: '<rect x="8" y="8" width="8" height="14" rx="2.5"/><path d="M9.8 8V2.5h4.4V8"/><circle cx="12" cy="14.5" r="1.8"/>',
   lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  check: '<path d="m4 12 5 5L20 6"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  note: '<path d="M10 4c1 6 2 7 8 8-6 1-7 2-8 8-1-6-2-7-8-8 6-1 7-2 8-8ZM19 2v5m-2.5-2.5h5M19 17v4m-2-2h4"/>',
+  shield: '<path d="M12 2c3 2 5 3 9 3 0 9-2 13-9 17-7-4-9-8-9-17 4 0 6-1 9-3Z"/><path d="m8 12 3 3 5-6"/>',
 };
 
 export function icon(name: keyof typeof ICONS) {

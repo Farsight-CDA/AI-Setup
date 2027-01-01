@@ -6,15 +6,44 @@
 <meta name="color-scheme" content="light dark">
 <title>Gatepane</title>
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/approvals.css">
 <script type="module" src="/approvals.js"></script>
 </head>
 <body>
-<header class="top">
-<a class="brand" href="/">Gatepane</a>
-<span id="connection" class="warn small" role="status"></span>
-<a id="account" class="button small" href="/account" hidden></a>
+<header>
+  <div class="wrap">
+    <a class="brand" href="/">
+      <svg viewBox="0 0 36 36" aria-hidden="true">
+        <path fill="#8b77ee" d="M2 8 18 1l16 7v20l-7 3V12l-9-4-9 4v19l-7-3Z"/>
+        <path fill="#d9cfff" d="M12 14 24 9v21l-12 5Z"/>
+        <path fill="#afa0ff" d="M2 8 18 1l8 3.5L9 12v19l-7-3Z"/>
+      </svg>Gatepane
+    </a>
+    <a id="account" href="/account" hidden></a>
+  </div>
 </header>
-<main id="main" class="page"><p class="quiet">Loading…</p></main>
+<main id="main" class="wrap">
+  <p id="connection" class="warn" role="status"></p>
+  <h1>Approvals</h1>
+  <a class="back" href="/">← All requests</a>
+  <div class="columns">
+    <aside>
+      <nav aria-label="Pending requests">
+        <h2>Pending requests <span id="pending" class="count" aria-live="polite"></span></h2>
+        <div id="requests"><p class="quiet">Loading…</p></div>
+      </nav>
+      <details id="access">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="5"/><path d="M11.5 11.5 20 3l2 2m-5 1 2 2M7 16h.01"/></svg>
+          Active secret access <span id="count" class="count" aria-live="polite"></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div id="grants" class="rows"></div>
+      </details>
+    </aside>
+    <article id="review" tabindex="-1" aria-label="Request details"></article>
+  </div>
+</main>
 <noscript><p>Gatepane needs JavaScript.</p></noscript>
 </body>
 </html>
