@@ -25,12 +25,16 @@ Lets AI agents use company APIs without ever seeing the keys. To try it: `dev/ru
 - **Requests belong to a conversation:** the helper finds the process that sent a request and the conversation that started it, so
   that Voxpane shows it there. This is only for display. An agent could fake it, and requests from containers have none.
 - **Secrets** count for an hour or a day, and only in the devbox that asked. Only the management can allow them for good.
+- **Changed rules cancel waiting requests:** all of that service or secret, whatever changed. The AI asks again under the new rules.
+  That's rare, and much simpler than working out what still applies. Blocking a secret also ends access that was approved.
 - **Fail instead of wait:** a request that needs approval fails at once, because most programs give up after a minute. Later the
   agent runs the same program again.
 - **Sent at most once per approval,** exactly as shown. If the connection breaks, the outcome is unknown and nothing is repeated.
+  For an hour, running the program again gives the same result. Only if the action changed to `allow` in the meantime, a body that
+  Gatepane passes on without reading it is sent again.
 - **No database:** a restart forgets waiting requests.
-- **Everything is denied by default.** If several actions match, all have to accept the request and the strictest choice counts, so
-  each file can be reviewed on its own.
+- **Service actions are denied by default.** If several actions match, all have to accept the request and the strictest choice
+  counts, so each file can be reviewed on its own. New secrets require a security key by default.
 - **Rules need a deployment,** so that a person has read them. The website only sets the level.
 
 ## Open

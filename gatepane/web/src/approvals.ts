@@ -2,7 +2,7 @@ import { Refused, call, choice, el, fail, icon, logo, main, messageOf, nameOf, s
 import type { Body, Entry, Grant, ListEntry, Me, Request, WantedSecret } from "./types.js";
 
 // What people decided. How the service answered is only for the AI.
-const DECIDED: Record<string, string> = { denied: "Denied", expired: "Expired", withdrawn: "Withdrawn by the AI" };
+const DECIDED: Record<string, string> = { denied: "Denied", expired: "Expired", withdrawn: "Withdrawn by the AI", cancelled: "Cancelled, the rules changed" };
 
 const id = location.pathname.match(/^\/requests\/([a-z0-9]+)$/)?.[1];
 const connection = document.getElementById("connection")!;

@@ -425,6 +425,47 @@ class Management(Case):
     def saved(self) -> list[dict]:
         return json.loads((self.folder / "data" / "services.json").read_text())["services"]
 
+    def test_changes_cancel_waiting_requests(self):
+        body = {**INVOICE, "title": "Waiting"}
+        self.assertEqual(self.gate.admin("POST", "/services", service("open", {"raw": "approval", "all": "allow"})).status, 201)
+        other = self.ask("/v1/raw", host=OPEN)["id"]
+        yubikey, deny = {**ACTIONS, "invoices.finalize": "yubikey"}, {**ACTIONS, "invoices.finalize": "deny"}
+        # Any change counts, even one that has nothing to do with the request.
+        for change in ({"actions": yubikey}, {"actions": ACTIONS}, {"key": "other_key"}, {"actions": {**ACTIONS, "search": "deny"}}, {"actions": deny}):
+            with self.subTest(change):
+                id = self.ask(body=body)["id"]
+                self.put(**change)
+                self.assertEqual(self.gate.wait(id).json["decision"], "cancelled")
+                self.assertEqual(self.gate.person("POST", f"/api/requests/{id}/approve", {}).status, 409)
+                again = self.gate.call("POST", FINALIZE, body)
+                if change.get("actions") is deny:
+                    self.refused(again, 403, "denied_by_rule")
+                    continue
+                self.refused(again, 403, "approval_pending")
+                self.assertNotEqual(again.id, id)
+                self.assertEqual(self.gate.person("GET", f"/api/requests/{again.id}").json["strict"], change.get("actions") is yubikey)
+        self.assertEqual(self.gate.person("GET", f"/api/requests/{other}").json["state"], "waiting", "another service")
+
+        self.put(actions=ACTIONS)
+        id = self.ask(body=body)["id"]
+        self.assertEqual(self.gate.admin("DELETE", "/services/invoices", {}).status, 204)
+        self.assertEqual(self.gate.wait(id).json["decision"], "cancelled")
+        self.assertEqual(self.api.received, [])
+
+    def test_change_while_a_request_arrives(self):
+        data = json.dumps({**INVOICE, "title": "Slow"}).encode()
+        with self.gate.connect() as slow:
+            slow.sendall(f"POST {FINALIZE} HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\nExpect: 100-continue\r\n\r\n".encode())
+            # Gatepane has read the old rules and is waiting for the body.
+            with slow.makefile("rb") as response:
+                self.assertEqual(response.readline(), b"HTTP/1.1 100 Continue\r\n")
+                self.assertEqual(response.readline(), b"\r\n")
+            self.put(actions={**ACTIONS, "invoices.finalize": "yubikey"})
+            slow.sendall(data)
+            answer = read_answer(slow)
+        self.refused(answer, 403, "rules_changed")
+        self.assertEqual(self.gate.person("GET", "/api/requests?state=waiting").json["requests"], [])
+
     def test_adding_and_removing(self):
         self.assertEqual(self.gate.call("GET", "/v1/contacts").status, 200)
         self.assertEqual([s["name"] for s in self.gate.agent("GET", "/services").json["services"]], ["invoices"])
@@ -510,9 +551,24 @@ class Secrets(Case):
         id = self.pending(devbox="bob")
         self.assertEqual(self.gate.person("POST", f"/api/requests/{id}/approve", {"for": "day"}, who="bob", confirm=False).error, "confirmation_needed")
         self.choose("deny")
-        self.assertEqual(self.gate.agent("GET", f"/wait/{id}", devbox="bob").json["decision"], "denied")
+        self.assertEqual(self.gate.agent("GET", f"/wait/{id}", devbox="bob").json["decision"], "cancelled")
         self.assertEqual((self.read().status, self.read().error), (403, "denied_by_rule"))
         self.assertNotIn("PostgreSQL Reader", [s["name"] for s in self.gate.agent("GET", "/secrets").json["secrets"]])
+
+    def test_changes_cancel_waiting_requests(self):
+        other = self.pending(name="Schlüssel", field="notes")
+        id = self.pending()
+        self.choose("yubikey")
+        self.approve(id, status=409)
+        again = self.pending()
+        self.assertNotEqual(again, id)
+        self.assertTrue(self.gate.person("GET", f"/api/requests/{again}").json["strict"])
+        self.assertEqual(self.gate.person("GET", f"/api/requests/{other}").json["state"], "waiting", "another secret")
+        self.approve(again)
+        self.assertEqual(self.read().status, 200)
+        self.choose("deny")
+        self.assertEqual(self.gate.person("GET", "/api/grants").json["grants"], [])
+        self.refused(self.read(), 403, "denied_by_rule")
 
 
 if __name__ == "__main__":

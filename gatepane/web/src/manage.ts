@@ -82,7 +82,7 @@ async function loadService() {
     if (!service) location.href = "/manage";
   },
   back(),
-  service ? el("div", { class: "head" }, logo(title, true), el("div", {}, el("h1", {}, title), el("p", { class: "quiet" }, "Applies to every devbox"))) : heading(title, "Nothing is allowed until you choose it.", kind),
+  service ? el("div", { class: "head" }, logo(title, true), el("div", {}, el("h1", {}, title), el("p", { class: "quiet" }, "Applies to every devbox. Saving cancels its waiting requests, and the AI has to ask again."))) : heading(title, "Nothing is allowed until you choose it.", kind),
   list,
   el("p", { class: "group" }, "Settings"),
   el("div", { class: "rows" },
@@ -99,7 +99,7 @@ async function loadSecrets() {
     const changed = secrets.filter((s, i) => data.get(`secret:${i}`) !== s.then).map((s) => ({ source: s.source, entry: s.entry, name: s.name, then: data.get(`secret:${secrets.indexOf(s)}`) }));
     return changed.length ? send("PUT", `${API}/secrets`, { secrets: changed }) : null;
   },
-  heading("Secrets", "What the AI can read itself, in every devbox. With Tap and YubiKey, whoever approves chooses for how long."),
+  heading("Secrets", "What the AI can read itself, in every devbox. With Tap and YubiKey, whoever approves chooses for how long. Changing a secret cancels its waiting requests, and blocking it also ends access that was approved."),
   ...problems.map((problem) => el("p", { class: "bad" }, problem)),
   secrets.length ? el("div", { class: "rows" }, ...secrets.map((s, i) => rule(`secret:${i}`, s.name, s.fields.join(", "), s.then, s.problem)))
     : el("p", { class: "quiet" }, "There are none. Where they come from is set in Gatepane's configuration.")));

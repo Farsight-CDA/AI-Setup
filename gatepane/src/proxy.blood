@@ -121,6 +121,7 @@ priv fn serve_agent_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatepan
 priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, name: str, who: str, req: gatepane.wire.Request, mut c: gatepane.conn.Conn) -> Next
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs }
 {
+    let rules = gatepane.store.rules(shelf)
     let .Some(service) = gatepane.store.service_for(shelf, app.config, name) else {
         gatepane.metrics.log(shelf, who, label_of(app, name), req.method, req.target, "denied:service", 403)
         say_last(mut c, gatepane.app.own_error(403, "denied_by_rule", "$name isn't available in Gatepane. Tell the user if you need it."), req.method)
@@ -209,7 +210,7 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
         return .Over
     }
 
-    // If the management allows an action after a request was approved, running it again must not send it twice.
+    // Reuse earlier approvals when we already have the whole message. Bodies streamed under allow aren't tracked.
     let changes = req.method != "GET" && req.method != "HEAD"
     if approval || (changes && (data is .Some(_) || !has_body)) {
         let message = gatepane.store.Message {
@@ -220,7 +221,19 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
         }
         let known: Option<gatepane.store.Entry> = .None
         if approval {
-            let draft = gatepane.store.Draft { service: service.id.clone(), title: title.clone(), host: host.name.clone(), action: action.clone(), summary, who: who.clone(), message, secret: .None, session: gatepane.helper.session_of(shelf, who, c.port) }
+            let draft = gatepane.store.Draft {
+                service: service.id.clone(),
+                title: title.clone(),
+                host: host.name.clone(),
+                action: action.clone(),
+                summary,
+                who: who.clone(),
+                message,
+                secret: .None,
+                strict: service.chosen[chosen] is .Yubikey,
+                rules,
+                session: gatepane.helper.session_of(shelf, who, c.port),
+            }
             let limits = gatepane.store.Limits { approval_seconds: app.config.approval_seconds, keep_seconds: app.config.keep_seconds }
             known = gatepane.store.ask(shelf, move draft, limits) catch { _ => .None }
             if known is .None {

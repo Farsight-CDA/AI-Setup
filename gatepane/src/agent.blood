@@ -146,6 +146,7 @@ priv fn result_of(e: gatepane.store.Entry) -> gatepane.app.Own {
         .Waiting | .Sending | .Granted => return pending(e.id),
         .Denied => (403, "denied_by_user"),
         .Expired | .Withdrawn => (403, "expired"),
+        .Cancelled => (403, "rules_changed"),
         .NotSent => (502, "not_sent"),
         .OutcomeUnknown => (502, "outcome_unknown"),
         .Answered => {
@@ -168,9 +169,10 @@ priv fn result_of(e: gatepane.store.Entry) -> gatepane.app.Own {
 /// What became of a request, for whoever waits for it.
 priv fn decision_of(e: gatepane.store.Entry) -> Decision {
     match e.state {
-        .Denied => Decision { decision: "denied", message: if e.deny_reason is .Some(text) { text.clone() } else { "The user denied this." } },
+        .Denied => Decision { decision: "denied", message: "The user denied this." },
         .Expired => Decision { decision: "expired", message: "Nobody decided in time. Nothing was sent." },
         .Withdrawn => Decision { decision: "withdrawn", message: "You withdrew this. Nothing was sent." },
+        .Cancelled => Decision { decision: "cancelled", message: "The management changed the rules. Nothing was sent. Run the same command again." },
         .NotSent => Decision { decision: "approved", message: "The service couldn't be reached. Nothing was sent." },
         .OutcomeUnknown => Decision { decision: "approved", message: "It was sent, but the connection broke before the answer. Check with the service whether it happened." },
         .Answered => Decision { decision: "approved", message: "It was sent. Run the same command again for the answer." },
@@ -254,6 +256,7 @@ priv fn read_secret(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.
     if values.is_empty() { return not_found("This secret has no field with this name. See /secrets.") }
     if values.len() > 1 { return gatepane.app.own_error(409, "ambiguous_name", "Several fields of this secret have this name. The user has to rename them.") }
 
+    let rules = gatepane.store.rules(shelf)
     let level = gatepane.secrets.level_of(gatepane.store.levels(shelf), named[0].source, secret.id)
     if level is .Deny { return gatepane.app.own_error(403, "denied_by_rule", "This secret isn't allowed. Tell the user if you need it.") }
     if level is .Allow { return value_answer(values[0]) }
@@ -269,6 +272,8 @@ priv fn read_secret(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.
         who: who.clone(),
         message: gatepane.store.Message { method: "GET", target: "${named[0].source}/${secret.id}", headers: [], body: std.bytes.Bytes.new() },
         secret: .Some(gatepane.store.Wanted { source: named[0].source.clone(), entry: secret.id.clone(), name: name.clone(), fields: secret.field_names(), asked: [field.clone()] }),
+        strict: level is .Yubikey,
+        rules,
         session: gatepane.helper.session_of(shelf, who, port),
     }
     let limits = gatepane.store.Limits { approval_seconds: app.config.approval_seconds, keep_seconds: app.config.keep_seconds }

@@ -80,7 +80,6 @@ priv struct FullEntry {
     request: Option<RequestInfo>,
     secret: Option<SecretInfo>,
     decided_at: Option<str>,
-    deny_reason: Option<str>,
 }
 
 /// A secret that the AI in this devbox may read now.
@@ -115,7 +114,7 @@ priv fn not_found() -> gatepane.app.Own { gatepane.app.own_error(404, "not_found
 
 priv fn url_of(app: gatepane.app.App, id: str) -> str { "${app.config.public_url}/requests/$id" }
 
-priv fn list_entry(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, e: gatepane.store.Entry) -> ListEntry {
+priv fn list_entry(app: gatepane.app.App, e: gatepane.store.Entry) -> ListEntry {
     ListEntry {
         id: e.id.clone(),
         state: e.state.name(),
@@ -128,7 +127,7 @@ priv fn list_entry(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.S
         url: url_of(app, e.id),
         note: e.note.clone(),
         session: e.session.clone(),
-        strict: gatepane.store.level_of(shelf, app.config, e) is .Yubikey,
+        strict: e.strict,
     }
 }
 
@@ -174,7 +173,7 @@ priv fn body_info(app: gatepane.app.App, e: gatepane.store.Entry) -> Option<Body
     })
 }
 
-priv fn full_entry(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, e: gatepane.store.Entry) -> FullEntry {
+priv fn full_entry(app: gatepane.app.App, e: gatepane.store.Entry) -> FullEntry {
     let headers: Vec<Vec<str>> = []
     for h in e.message.headers { headers.push([h.name.clone(), h.value.clone()]) }
     let details = ""
@@ -194,12 +193,11 @@ priv fn full_entry(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.S
         url: url_of(app, e.id),
         note: e.note.clone(),
         session: e.session.clone(),
-        strict: gatepane.store.level_of(shelf, app.config, e) is .Yubikey,
+        strict: e.strict,
         details,
         request: if e.secret is .None { .Some(RequestInfo { method: e.message.method.clone(), url: "https://${e.host}${e.message.target}", headers, body: body_info(app, e) }) } else { .None },
         secret: if e.secret is .Some(wanted) { .Some(SecretInfo { name: wanted.name.clone(), fields: wanted.fields.clone(), asked: wanted.asked.clone() }) } else { .None },
         decided_at: if e.decided is .Some(at) { .Some(gatepane.app.time_text(at)) } else { .None },
-        deny_reason: e.deny_reason.clone(),
     }
 }
 
@@ -266,9 +264,7 @@ priv fn approve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Stor
     }
     if e.secret is .Some(_) && span is .None { return gatepane.app.own_error(400, "invalid_body", "The approval of a secret needs \"for\": hour or day.") }
     if !(e.state is .Waiting) { return decided_answer(.Late, e.state) }
-    let level = gatepane.store.level_of(shelf, app.config, e)
-    if level is .Yubikey { if gatepane.login.confirm(app, shelf, s, req, data) is .Some(own) { return own.clone() } }
-    if level is .Deny { return gatepane.app.own_error(403, "denied_by_rule", "The management blocked this.") }
+    if e.strict { if gatepane.login.confirm(app, shelf, s, req, data) is .Some(own) { return own.clone() } }
     let who = gatepane.login.who(s.caller)
     let keep = app.config.keep_seconds
     if e.secret is .Some(wanted) {
@@ -283,7 +279,7 @@ priv fn approve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Stor
 }
 
 priv fn known_state(name: str) -> bool {
-    for state in [gatepane.store.State.Waiting, .Sending, .Answered, .NotSent, .OutcomeUnknown, .Denied, .Expired, .Withdrawn, .Granted] {
+    for state in [gatepane.store.State.Waiting, .Sending, .Answered, .NotSent, .OutcomeUnknown, .Denied, .Expired, .Withdrawn, .Cancelled, .Granted] {
         if state.name() == name { return true }
     }
     false
@@ -308,14 +304,14 @@ priv fn answer_requests(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.st
         let (entries, _now) = gatepane.store.changed(shelf, who, 0, keep)
         entries.sort_by { (a: gatepane.store.Entry, b: gatepane.store.Entry) -> std.Ordering => b.created.ns.cmp(a.created.ns) }
         let listed: Vec<ListEntry> = []
-        for e in entries { if wanted.is_empty() || e.state.name() == wanted { listed.push(list_entry(app, shelf, e)) } }
+        for e in entries { if wanted.is_empty() || e.state.name() == wanted { listed.push(list_entry(app, e)) } }
         return gatepane.app.own_json(200, std.json.encode(EntryList { requests: listed }))
     }
     let id = parts[3].clone()
     if count == 4 {
         if !reading { return wrong }
         let .Some(e) = gatepane.store.get(shelf, who, id, keep) else { return not_found() }
-        return gatepane.app.own_json(200, std.json.encode(full_entry(app, shelf, e)))
+        return gatepane.app.own_json(200, std.json.encode(full_entry(app, e)))
     }
     if count == 5 && parts[4] == "body" {
         if !reading { return wrong }
@@ -376,7 +372,7 @@ priv fn stream_events(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.stor
         for e in entries {
             seen = std.num.max(seen, e.change)
             if first && !(e.state is .Waiting) { continue }
-            out.push("event: request\ndata: ${std.json.encode(list_entry(app, shelf, e))}\n\n")
+            out.push("event: request\ndata: ${std.json.encode(list_entry(app, e))}\n\n")
         }
         first = false
         if out.is_empty() && std.sys.Clock.now() - spoke > HEARTBEAT { out.push(": still here\n\n") }

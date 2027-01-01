@@ -13,6 +13,8 @@ pub enum State {
     Denied,
     Expired,
     Withdrawn,
+    /// The management changed the rules before it was sent.
+    Cancelled,
     /// The AI may read the secret. There's nothing to send.
     Granted,
 }
@@ -54,11 +56,12 @@ pub struct Entry {
     pub summary: str,
     pub message: Message,
     pub secret: Option<Wanted>,
+    /// Whether the approval needs a security key. Changed rules cancel the request, so this stays true.
+    pub strict: bool,
     pub state: State,
     pub created: std.time.Timestamp,
     pub expires: std.time.Timestamp,
     pub decided: Option<std.time.Timestamp>,
-    pub deny_reason: Option<str>,
     pub answer: Option<Answer>,
     /// The devbox that asked. Nobody else sees the request.
     pub who: str,
@@ -91,6 +94,8 @@ pub struct Store {
     /// The vaults that Gatepane reads.
     pub vaults: Vec<gatepane.vault.Memory>,
     priv changes: u64,
+    /// Counts the changes of the management's rules.
+    priv rules: u64,
     pub counts: gatepane.metrics.Counts,
 }
 
@@ -105,7 +110,7 @@ pub struct Limits {
 }
 
 pub fn Store.new(move live: gatepane.live.Live, move levels: Vec<gatepane.secrets.Level>, move people: gatepane.people.People) -> Store {
-    Store { live, entries: [], levels, grants: [], people, spent: [], codes: [], tasks: [], helpers: [], vaults: [], changes: 0, counts: gatepane.metrics.Counts.new() }
+    Store { live, entries: [], levels, grants: [], people, spent: [], codes: [], tasks: [], helpers: [], vaults: [], changes: 0, rules: 0, counts: gatepane.metrics.Counts.new() }
 }
 
 pub fn State.name(s: State) -> str {
@@ -118,6 +123,7 @@ pub fn State.name(s: State) -> str {
         .Denied => "denied",
         .Expired => "expired",
         .Withdrawn => "withdrawn",
+        .Cancelled => "cancelled",
         .Granted => "granted",
     }
 }
@@ -135,11 +141,11 @@ pub fn Entry.outline(e: Entry) -> Entry {
         summary: e.summary.clone(),
         message: Message { method: e.message.method.clone(), target: e.message.target.clone(), headers: [], body: std.bytes.Bytes.new() },
         secret: e.secret.clone(),
+        strict: e.strict,
         state: e.state,
         created: e.created,
         expires: e.expires,
         decided: e.decided,
-        deny_reason: e.deny_reason.clone(),
         answer: .None,
         who: e.who.clone(),
         session: e.session.clone(),
@@ -178,6 +184,17 @@ priv fn Store.move_to(mut s: Store, i: u64, state: State, now: u64, keep: u64) {
     if state.is_final() { s.entries[i].ends = now + keep * SECOND }
 }
 
+/// After new rules: cancels what wasn't sent yet, so that nothing has to be compared with them. The same request is a new one then.
+priv fn Store.cancel(mut s: Store, hit: |Entry| -> bool, now: u64, wall: std.time.Timestamp, keep: u64) {
+    for i in 0..s.entries.len() {
+        let e = s.entries[i]
+        let unsent = e.state is .Waiting || (e.state is .Sending && !e.taken)
+        if !unsent || !hit(e) { continue }
+        s.entries[i].decided = .Some(wall)
+        s.move_to(i, .Cancelled, now, keep)
+    }
+}
+
 /// Expires what waited too long, forgets old results and ends approvals of secrets.
 priv fn Store.sweep(mut s: Store, now: u64, keep: u64) {
     for i in 0..s.entries.len() {
@@ -197,6 +214,9 @@ pub struct Draft {
     pub who: str,
     pub message: Message,
     pub secret: Option<Wanted>,
+    pub strict: bool,
+    /// What `rules` gave before the rules were read.
+    pub rules: u64,
     pub session: Option<str>,
 }
 
@@ -211,7 +231,7 @@ priv fn Store.same_as(s: Store, who: str, host: str, message: Message) -> Option
     let found: Option<u64> = .None
     for i in 0..s.entries.len() {
         let e = s.entries[i]
-        if e.told || e.state is .Withdrawn | .Granted || e.who != who || e.host != host || !e.message.same(message) { continue }
+        if e.told || e.state is .Withdrawn | .Cancelled | .Granted || e.who != who || e.host != host || !e.message.same(message) { continue }
         found = .Some(i)
     }
     found
@@ -273,11 +293,11 @@ pub fn ask(shelf: std.sync.Mutex<Store>, move draft: Draft, limits: Limits) -> O
         summary: draft.summary,
         message: draft.message,
         secret: draft.secret,
+        strict: draft.strict,
         state: .Waiting,
         created: wall,
         expires: std.time.Timestamp { ns: wall.ns + (limits.approval_seconds * SECOND).to_i64() },
         decided: .None,
-        deny_reason: .None,
         answer: .None,
         who: draft.who,
         session: draft.session,
@@ -289,6 +309,10 @@ pub fn ask(shelf: std.sync.Mutex<Store>, move draft: Draft, limits: Limits) -> O
     }
     shelf.with { mut s =>
         s.sweep(now, limits.keep_seconds)
+        if draft.rules != s.rules {
+            entry.state = .Cancelled
+            return .Some(entry.outline())
+        }
         if entry.secret is .Some(wanted) {
             for g in s.grants {
                 if g.devbox == entry.who && g.source == wanted.source && g.entry == wanted.entry {
@@ -455,7 +479,10 @@ pub fn revoke(shelf: std.sync.Mutex<Store>, who: str, source: str, entry: str) -
 
 pub fn levels(shelf: std.sync.Mutex<Store>) -> Vec<gatepane.secrets.Level> { shelf.with { mut s => s.levels.clone() } }
 
-/// Saves new choices for secrets. What's blocked now ends at once.
+/// Changes whenever the management's rules do. Read it before them, so that `ask` notices when they're outdated.
+pub fn rules(shelf: std.sync.Mutex<Store>) -> u64 { shelf.with { mut s => s.rules } }
+
+/// Saves new choices for secrets and cancels their waiting requests. What's blocked now can't be read anymore.
 pub fn put_levels(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, chosen: Vec<gatepane.secrets.Level>)
     needs { std.sys.Fs, std.sys.Clock } fails { gatepane.data.Invalid }
 {
@@ -469,27 +496,11 @@ pub fn put_levels(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, 
         }
         gatepane.secrets.save(config, next)?
         s.levels = next
+        s.rules += 1
         for l in chosen {
-            if !(l.then is .Deny) { continue }
-            s.grants.retain { g => g.source != l.source || g.entry != l.entry }
-            for i in 0..s.entries.len() {
-                let .Some(wanted) = s.entries[i].secret else { continue }
-                if !(s.entries[i].state is .Waiting) || wanted.source != l.source || wanted.entry != l.entry { continue }
-                s.entries[i].decided = .Some(wall)
-                s.entries[i].deny_reason = .Some("The management blocked ${l.name}.")
-                s.move_to(i, .Denied, now, config.keep_seconds)
-            }
+            if l.then is .Deny { s.grants.retain { g => g.source != l.source || g.entry != l.entry } }
+            s.cancel({ e => if e.secret is .Some(wanted) { wanted.source == l.source && wanted.entry == l.entry } else { false } }, now, wall, config.keep_seconds)
         }
-    }
-}
-
-/// How strict the approval of a request is now.
-pub fn level_of(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, e: Entry) -> gatepane.rules.Then {
-    shelf.with { mut s =>
-        if e.secret is .Some(wanted) { return gatepane.secrets.level_of(s.levels, wanted.source, wanted.entry) }
-        let .Some(i) = s.live.find(e.service) else { return .Deny }
-        let service = s.live.services[i]
-        service.then_for(config.packages[service.package], e.action)
     }
 }
 
@@ -537,16 +548,18 @@ pub fn annotate(shelf: std.sync.Mutex<Store>, who: str, id: str, note: Option<st
     }
 }
 
-/// Hands out an approved request to whoever sends it. Each one is handed out once, ever.
-pub fn take(shelf: std.sync.Mutex<Store>, keep: u64) -> Option<Entry> needs { std.sys.Clock } {
+/// Hands out an approved request to whoever sends it, with the service it was approved for. Each one is handed out once, ever.
+pub fn take(shelf: std.sync.Mutex<Store>, keep: u64) -> Option<(Entry, gatepane.live.Service)> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     shelf.with { mut s =>
         s.sweep(now, keep)
-        let found: Option<Entry> = .None
+        let found: Option<(Entry, gatepane.live.Service)> = .None
         for i in 0..s.entries.len() {
             if found is .None && s.entries[i].state is .Sending && !s.entries[i].taken {
+                // Removing a service cancels its requests, so it's there.
+                let .Some(at) = s.live.find(s.entries[i].service) else { continue }
                 s.entries[i].taken = true
-                found = .Some(s.entries[i].clone())
+                found = .Some((s.entries[i].clone(), s.live.services[at].clone()))
             }
         }
         found
@@ -581,25 +594,7 @@ pub fn service_named(shelf: std.sync.Mutex<Store>, id: str) -> Option<gatepane.l
     shelf.with { mut s => if s.live.find(id) is .Some(i) { Option.Some(s.live.services[i].clone()) } else { Option.None } }
 }
 
-/// After a change: ends waiting requests that aren't possible anymore.
-priv fn Store.settle(mut s: Store, config: gatepane.config.Config, id: str, now: u64, wall: std.time.Timestamp, keep: u64) {
-    for i in 0..s.entries.len() {
-        if s.entries[i].service != id || !(s.entries[i].state is .Waiting) { continue }
-        let possible = if s.live.find(id) is .Some(at) {
-            let service = s.live.services[at]
-            !(service.then_for(config.packages[service.package], s.entries[i].action) is .Deny)
-        } else {
-            false
-        }
-        if !possible {
-            s.entries[i].decided = .Some(wall)
-            s.entries[i].deny_reason = .Some("The management changed what's allowed in ${s.entries[i].title}.")
-            s.move_to(i, .Denied, now, keep)
-        }
-    }
-}
-
-/// Saves a new or changed service, and gives what's stored now. It counts from the next request on.
+/// Saves a new or changed service, cancels its waiting requests, and gives what's stored now.
 pub fn put_service(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, move service: gatepane.live.Service, fresh: bool) -> gatepane.live.Service
     needs { std.sys.Fs, std.sys.Clock } fails { gatepane.data.Invalid }
 {
@@ -618,12 +613,13 @@ pub fn put_service(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config,
         s.live.check_overlap(config, next)?
         gatepane.live.save(config, services)?
         s.live.services = services
-        s.settle(config, next.id, now, wall, config.keep_seconds)
+        s.rules += 1
+        s.cancel({ e => e.secret is .None && e.service == next.id }, now, wall, config.keep_seconds)
         next
     }
 }
 
-/// Removes a service. False means there was none.
+/// Removes a service and cancels its waiting requests. False means there was none.
 pub fn remove_service(shelf: std.sync.Mutex<Store>, config: gatepane.config.Config, id: str) -> bool
     needs { std.sys.Fs, std.sys.Clock } fails { gatepane.data.Invalid }
 {
@@ -635,7 +631,8 @@ pub fn remove_service(shelf: std.sync.Mutex<Store>, config: gatepane.config.Conf
         services.retain { other => other.id != id }
         gatepane.live.save(config, services)?
         s.live.services = services
-        s.settle(config, id, now, wall, config.keep_seconds)
+        s.rules += 1
+        s.cancel({ e => e.secret is .None && e.service == id }, now, wall, config.keep_seconds)
         true
     }
 }

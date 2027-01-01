@@ -114,14 +114,11 @@ pub fn relay_reply(mut up: gatepane.conn.Conn, mut client: gatepane.conn.Conn, r
     !last
 }
 
-/// Sends an approved request, once, and reads the whole answer. What was allowed when it was asked has to
-/// be possible now, too.
-pub fn send_approved(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, entry: gatepane.store.Entry) -> gatepane.store.Answer
+/// Sends an approved request, once, and reads the whole answer. `service` is from when it was taken.
+pub fn send_approved(app: gatepane.app.App, entry: gatepane.store.Entry, service: gatepane.live.Service) -> gatepane.store.Answer
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { Failure }
 {
-    let .Some(service) = gatepane.store.service_named(shelf, entry.service) else { fail .NotSent }
     let package = app.config.packages[service.package]
-    if service.then_for(package, entry.action) is .Deny { fail .NotSent }
     let .Some(at) = package.find_host(entry.host) else { fail .NotSent }
     let .Some(key) = app.config.key_named(service.key) else { fail .NotSent }
     let c = connect(app, app.config.packages[service.package].hosts[at].name, 443)?
@@ -150,8 +147,8 @@ pub fn run_sender(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.St
 {
     let keep = app.config.keep_seconds
     while true {
-        if gatepane.store.take(shelf, keep) is .Some(entry) {
-            let (state, answer): (gatepane.store.State, Option<gatepane.store.Answer>) = match (try send_approved(app, shelf, entry)) {
+        if gatepane.store.take(shelf, keep) is .Some((entry, service)) {
+            let (state, answer): (gatepane.store.State, Option<gatepane.store.Answer>) = match (try send_approved(app, entry, service)) {
                 .Ok(found) => (.Answered, .Some(found.clone())),
                 .Err(.NotSent) => (.NotSent, .None),
                 .Err(.Unknown) => (.OutcomeUnknown, .None),

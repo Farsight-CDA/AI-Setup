@@ -26,12 +26,6 @@ pub fn Live.find(l: Live, id: str) -> Option<u64> {
     .None
 }
 
-/// What applies to `action` now.
-pub fn Service.then_for(s: Service, package: gatepane.packages.Package, action: str) -> gatepane.rules.Then {
-    for i in 0..package.actions.len() { if package.actions[i].name == action { return s.chosen[i] } }
-    .Deny
-}
-
 /// Reads a service from the website or the saved file. Its key may be missing.
 pub fn read_service(config: gatepane.config.Config, v: std.json.Value) -> Service fails { gatepane.data.Invalid } {
     gatepane.data.only(v, ["package", "key", "actions"], "The service")?
