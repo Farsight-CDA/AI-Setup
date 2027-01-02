@@ -36,10 +36,10 @@ pub fn Counts.approval(mut c: Counts, service: str, action: str, state: str) {
 }
 
 /// Logs and counts one request of the AI. `decision` is `result` or `result:action`.
-pub fn log(shelf: std.sync.Mutex<gatepane.store.Store>, who: str, target: str, method: str, path: str, decision: str, status: u64)
+pub fn log(shelf: std.sync.Mutex<gatepane.store.Store>, who: str, target: str, line: gatepane.wire.RequestLine, decision: str, status: u64)
     needs { std.sys.Stdio, std.sys.Clock }
 {
-    gatepane.app.log(who, target, method, path, decision, status)
+    gatepane.app.log(who, target, line, decision, status)
     let at = decision.find(":") ?? decision.len()
     let action = if at < decision.len() { decision[at + 1..decision.len()].clone() } else { "" }
     let labels = "service=${quoted(target)},action=${quoted(action)},result=${quoted(decision[0..at].clone())},status=\"$status\""
@@ -81,7 +81,7 @@ priv fn render(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store
 
 /// Answers one request. This port has nothing but `GET /metrics`.
 pub fn serve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, move c: gatepane.conn.Conn)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 {
     if (try gatepane.wire.read_request(mut c, gatepane.app.from_now(gatepane.app.HANDSHAKE))) is .Ok(req) {
         let own = if req.target == "/metrics" && req.method == "GET" {

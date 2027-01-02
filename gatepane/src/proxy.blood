@@ -1,6 +1,7 @@
 /// The port for the AI's programs, where Gatepane takes the place of the services.
 namespace gatepane.proxy
 
+@derive(Copy)
 priv enum Next {
     /// The connection can take another request.
     More,
@@ -15,7 +16,7 @@ priv fn problem_answer(problem: gatepane.wire.Problem) -> Option<gatepane.app.Ow
 }
 
 /// Reads and drops what's left of a refused request's body, if it's small. False means it's too much.
-priv fn drain(mut c: gatepane.conn.Conn, framing: gatepane.wire.Framing) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn drain(mut c: gatepane.conn.Conn, framing: gatepane.wire.Framing) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     match (try gatepane.wire.read_all(mut c, framing, gatepane.app.MAX_BODY, true, gatepane.app.IDLE)) {
         .Ok(.Some(_)) => true,
         _ => false,
@@ -23,19 +24,20 @@ priv fn drain(mut c: gatepane.conn.Conn, framing: gatepane.wire.Framing) -> bool
 }
 
 /// Programs that announce a large body wait for this before they send it.
-priv fn invite_body(mut c: gatepane.conn.Conn, req: gatepane.wire.Request) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn invite_body(mut c: gatepane.conn.Conn, req: gatepane.wire.Request) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     if gatepane.wire.same(gatepane.wire.find_header(req.headers, "Expect") ?? "", "100-continue") {
-        let _ = try c.write_all(b"HTTP/1.1 100 Continue\r\n\r\n", gatepane.app.from_now(gatepane.app.IDLE))
+        return (try c.write_all(b"HTTP/1.1 100 Continue\r\n\r\n", gatepane.app.from_now(gatepane.app.IDLE))).is_ok()
     }
+    true
 }
 
 /// Answers although the program may still be sending.
-priv fn say_last(mut c: gatepane.conn.Conn, own: gatepane.app.Own, method: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn say_last(mut c: gatepane.conn.Conn, own: gatepane.app.Own, method: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let _ = gatepane.app.send_own(mut c, own, method, true)
     c.linger()
 }
 
-priv fn reply_with(mut c: gatepane.conn.Conn, own: gatepane.app.Own, method: str, close: bool) -> Next needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn reply_with(mut c: gatepane.conn.Conn, own: gatepane.app.Own, method: str, close: bool) -> Next needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     if gatepane.app.send_own(mut c, own, method, close) { .More } else { .Over }
 }
 
@@ -66,20 +68,20 @@ priv fn check_shape(req: gatepane.wire.Request) fails { gatepane.data.Invalid } 
 
 /// One request. Only its `Host` header says which service is meant: the name in the TLS handshake just picked the certificate.
 priv fn serve_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, mut c: gatepane.conn.Conn) -> Next
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs, tls.Tls, crypto.Crypto }
 {
     let req: gatepane.wire.Request = match (try gatepane.wire.read_request(mut c, gatepane.app.from_now(gatepane.app.KEEP_ALIVE))) {
         .Ok(found) => found,
         .Err(problem) => {
             if problem_answer(problem) is .Some(own) {
-                gatepane.metrics.log(shelf, who, "", "-", "-", "ambiguous", own.status)
+                gatepane.metrics.log(shelf, who, "", gatepane.wire.RequestLine {}, "ambiguous", own.status)
                 let _ = gatepane.app.send_own(mut c, own, "GET", true)
             }
             return .Over
         },
     }
     let .Some(host) = named_host(req) else {
-        gatepane.metrics.log(shelf, who, "", req.method, req.target, "ambiguous", 400)
+        gatepane.metrics.log(shelf, who, "", req.line(), "ambiguous", 400)
         say_last(mut c, gatepane.app.own_error(400, "ambiguous_request", "The Host header has to name the service's host."), req.method)
         return .Over
     }
@@ -89,13 +91,13 @@ priv fn serve_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.stor
 
 /// A request to the AI's own endpoints.
 priv fn serve_agent_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, req: gatepane.wire.Request, mut c: gatepane.conn.Conn) -> Next
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Dns, tls.Tls, crypto.Crypto }
 {
     if (try check_shape(req)) is .Err(fault) {
         say_last(mut c, gatepane.app.own_error(400, "ambiguous_request", fault.message), req.method)
         return .Over
     }
-    invite_body(mut c, req)
+    if !invite_body(mut c, req) { return .Over }
     let data: std.bytes.Bytes = match (try gatepane.wire.read_all(mut c, req.framing, gatepane.agent.MAX_POST, true, gatepane.app.IDLE)) {
         .Ok(.Some(bytes)) => bytes.clone(),
         .Ok(.None) => {
@@ -113,11 +115,11 @@ priv fn serve_agent_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatepan
 
 /// A request to one of our services. The service is looked up each time, so that changes count at once.
 priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, name: str, who: str, req: gatepane.wire.Request, mut c: gatepane.conn.Conn) -> Next
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, tls.Tls }
 {
     let rules = gatepane.store.rules(shelf)
     let .Some(service) = gatepane.store.service_for(shelf, app.config, name) else {
-        gatepane.metrics.log(shelf, who, "", req.method, req.target, "denied:service", 403)
+        gatepane.metrics.log(shelf, who, "", req.line(), "denied:service", 403)
         say_last(mut c, gatepane.app.own_error(403, "denied_by_rule", "$name isn't available in Gatepane. Tell the user if you need it."), req.method)
         return .Over
     }
@@ -153,14 +155,14 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
                 }
                 let verdict = gatepane.rules.decide(package.actions, service.chosen, title, asked, .None)
                 if verdict is .NeedBody {
-                    invite_body(mut c, req)
+                    if !invite_body(mut c, req) { return .Over }
                     match (try gatepane.wire.read_all(mut c, req.framing, gatepane.app.MAX_BODY, true, gatepane.app.IDLE)) {
                         .Err(problem) => {
                             if problem_answer(problem) is .Some(own) { say_last(mut c, own, req.method) }
                             return .Over
                         },
                         .Ok(.None) => {
-                            gatepane.metrics.log(shelf, who, service.id, req.method, req.target, "too_large", 413)
+                            gatepane.metrics.log(shelf, who, service.id, req.line(), "too_large", 413)
                             let own = gatepane.app.own_error(413, "too_large", "The body is larger than 10 MB, so it can't be checked.")
                             say_last(mut c, own, req.method)
                             return .Over
@@ -185,7 +187,7 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
     }
 
     if refusal is .Some((own, decision)) {
-        gatepane.metrics.log(shelf, who, service.id, req.method, req.target, decision, own.status)
+        gatepane.metrics.log(shelf, who, service.id, req.line(), decision, own.status)
         let waiting = gatepane.wire.find_header(req.headers, "Expect") is .Some(_)
         let clean = data is .Some(_) || !has_body || (!waiting && drain(mut c, req.framing))
         if !clean {
@@ -198,7 +200,7 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
     let action = package.actions[chosen].name.clone()
     let headers = gatepane.forward.clean_headers(req.headers, package, host)
     let .Some(key) = app.config.services[service.index].key else {
-        gatepane.metrics.log(shelf, who, service.id, req.method, req.target, "no_key:$action", 503)
+        gatepane.metrics.log(shelf, who, service.id, req.line(), "no_key:$action", 503)
         say_last(mut c, gatepane.app.own_error(503, "key_missing", "Gatepane has no key for $title at the moment. Tell the user, whoever manages Gatepane has to look at it."), req.method)
         return .Over
     }
@@ -228,9 +230,13 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
                 session: gatepane.helper.session_of(shelf, who, c.port),
             }
             let limits = gatepane.store.Limits { approval_seconds: app.config.approval_seconds, keep_seconds: app.config.keep_seconds }
-            known = gatepane.store.ask(shelf, move draft, limits) catch { _ => .None }
+            let .Ok(result) = try gatepane.store.ask(shelf, move draft, limits) else {
+                gatepane.metrics.log(shelf, who, service.id, req.line(), "approval:$action", 503)
+                return reply_with(mut c, gatepane.agent.approval_unavailable(), req.method, close)
+            }
+            known = result
             if known is .None {
-                gatepane.metrics.log(shelf, who, service.id, req.method, req.target, "approval:$action", 429)
+                gatepane.metrics.log(shelf, who, service.id, req.line(), "approval:$action", 429)
                 return reply_with(mut c, gatepane.agent.too_many(), req.method, close)
             }
         } else {
@@ -239,7 +245,7 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
         if known is .Some(entry) {
             let decision = if entry.state is .Waiting { "approval" } else { "repeated" }
             let .Some(own) = gatepane.agent.answer_asked(app, shelf, entry, mut c) else { return .Over }
-            gatepane.metrics.log(shelf, who, service.id, req.method, req.target, "$decision:$action", own.status)
+            gatepane.metrics.log(shelf, who, service.id, req.line(), "$decision:$action", own.status)
             return reply_with(mut c, own, req.method, close)
         }
     }
@@ -247,7 +253,7 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
     let up: gatepane.conn.Conn = match (try gatepane.forward.connect(app, host.name, 443)) {
         .Ok(opened) => opened,
         .Err(_) => {
-            gatepane.metrics.log(shelf, who, service.id, req.method, req.target, "allow:$action", 502)
+            gatepane.metrics.log(shelf, who, service.id, req.line(), "allow:$action", 502)
             let clean = data is .Some(_) || !has_body
             return reply_with(mut c, gatepane.app.own_error(502, "service_unreachable", "${host.name} can't be reached."), req.method, close || !clean)
         },
@@ -262,79 +268,41 @@ priv fn serve_service_request(app: gatepane.app.App, shelf: std.sync.Mutex<gatep
     if data is .Some(bytes) { head.push_bytes(bytes.view_of()) }
     let whole = (try up.write_all(head.view_of(), gatepane.app.from_now(gatepane.app.IDLE))) is .Ok(_)
     if whole && data is .None && has_body {
-        invite_body(mut c, req)
+        if !invite_body(mut c, req) { return .Over }
         match (try gatepane.forward.stream_body(mut c, mut up, req.framing)) {
             .Ok(sent) => whole = sent,
             .Err(_) => return .Over,
         }
     }
-    pass_reply(shelf, mut up, mut c, req, who, service.id, req.target, "allow:$action", close || !whole)
+    pass_reply(shelf, mut up, mut c, req, who, service.id, "allow:$action", close || !whole)
 }
 
 /// Reads the answer and passes it on.
-priv fn pass_reply(shelf: std.sync.Mutex<gatepane.store.Store>, mut up: gatepane.conn.Conn, mut c: gatepane.conn.Conn, req: gatepane.wire.Request, who: str, target: str, path: str, decision: str, close: bool) -> Next
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
+priv fn pass_reply(shelf: std.sync.Mutex<gatepane.store.Store>, mut up: gatepane.conn.Conn, mut c: gatepane.conn.Conn, req: gatepane.wire.Request, who: str, target: str, decision: str, close: bool) -> Next
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, tls.Tls }
 {
     match (try gatepane.wire.read_reply(mut up, req.method, gatepane.app.from_now(gatepane.app.IDLE))) {
         .Ok(reply) => {
-            gatepane.metrics.log(shelf, who, target, req.method, path, decision, reply.status)
-            if gatepane.forward.relay_reply(mut up, mut c, reply, req.method, req.modern, close) { .More } else { .Over }
+            gatepane.metrics.log(shelf, who, target, req.line(), decision, reply.status)
+            if gatepane.forward.relay_reply(mut up, mut c, reply, req, close) { .More } else { .Over }
         },
         .Err(_) => {
-            gatepane.metrics.log(shelf, who, target, req.method, path, decision, 502)
+            gatepane.metrics.log(shelf, who, target, req.line(), decision, 502)
             let own = gatepane.app.own_error(502, "service_unreachable", "The connection to $target broke before its answer. It may still have done what you asked for.")
             reply_with(mut c, own, req.method, true)
         },
     }
 }
 
-/// Our own certificates, one for each host.
-priv fn certificates(app: gatepane.app.App) -> Vec<tls.ServerIdentity> fails { tls.ServerConfigError } {
-    let out = Vec.new_linear<tls.ServerIdentity>()
-    errdefer Vec.drain_with(move out) { move identity => identity.key.wipe() }
-    out.push_linear(tls.ServerIdentity.from_pem(app.agent_identity.chain_pem, app.agent_identity.key_pem, [app.config.agent_host.clone()])?)
-    for i in 0..app.config.services.len() {
-        let hosts = app.config.services[i].package.hosts
-        for k in 0..hosts.len() {
-            out.push_linear(tls.ServerIdentity.from_pem(app.identities[i][k].chain_pem, app.identities[i][k].key_pem, [hosts[k].name.clone()])?)
-        }
-    }
-    out
-}
-
-/// Answers the TLS handshake with the certificate for the host that the program asks for.
-priv fn open_tls(app: gatepane.app.App, move c: gatepane.conn.Conn) -> gatepane.conn.Conn
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { gatepane.conn.Fault }
-{
-    match (try certificates(app)) {
-        .Ok(identities) => {
-            match (try tls.TlsServer.from_config(tls.ServerConfig { identities, alpn: ["http/1.1"] })) {
-                .Ok(server) => {
-                    defer server.close()
-                    move c.accept_tls(server, gatepane.app.HANDSHAKE)?
-                },
-                .Err(_) => {
-                    c.close()
-                    fail .Handshake
-                },
-            }
-        },
-        .Err(_) => {
-            c.close()
-            fail .Handshake
-        },
-    }
-}
-
 /// Serves one connection until it's over. Whoever reaches the port of a devbox may use the services in its name.
-pub fn serve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, move c: gatepane.conn.Conn)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs }
+pub fn serve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, server: std.sync.Mutex<tls.Server>, who: str, move c: gatepane.conn.Conn)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs, tls.Tls, crypto.Crypto }
 {
-    match (try open_tls(app, move c)) {
+    match (try c.accept_tls(server, gatepane.app.HANDSHAKE)) {
         .Ok(inner) => {
             while serve_request(app, shelf, who, mut inner) is .More { }
             inner.close()
         },
-        .Err(_) => gatepane.metrics.log(shelf, who, "", "-", "-", "tls_failed", 0),
+        .Err(_) => gatepane.metrics.log(shelf, who, "", gatepane.wire.RequestLine {}, "tls_failed", 0),
     }
 }

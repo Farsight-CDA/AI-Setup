@@ -6,6 +6,10 @@ Lets AI agents use company APIs without ever seeing the keys. To try it: `dev/ru
 
 - **Outside the agent's machine:** whatever an agent reads reaches the inference provider, so a key it can read counts as shared.
 - **No settings for programs:** the services' names lead to Gatepane, which has a certificate authority of its own.
+- **TLS 1.3:** Blood's statically linked AWS-LC backend handles both sides of the proxy and verifies WebAuthn signatures.
+  Gatepane prepares the certificates once at startup and selects them by server name.
+- **Bitwarden and Vaultwarden:** Gatepane accepts PBKDF2 (5,000–5,000,000 iterations) and Argon2id (16–128 MiB,
+  2–10 iterations, 1–16 lanes). It checks the server's parameters before allocating memory for a login.
 - **Networks instead of tokens:** each devbox reaches Gatepane through a network of its own, and that's how Gatepane knows who asks.
   Whoever reaches that port may use everything that's allowed. The website is in another network, and ports are bound to
   interfaces, because an agent with root could get around addresses.
@@ -37,10 +41,13 @@ Lets AI agents use company APIs without ever seeing the keys. To try it: `dev/ru
   counts, so each file can be reviewed on its own. New secrets require a security key by default.
 - **Rule packages need review before deployment.** The deployment binds each package to its service key.
   Management only sets permission levels, so it can't redirect a key to another service.
+  Gatepane compiles schema patterns at startup with a limit of 4,096 regex operations per pattern.
 
 ## Open
 
-- **No person has reviewed the code yet**, above all the login (`src/login.blood`, `src/passkey.blood`, `src/people.blood`), and [Blood](https://github.com/anomalyco/blood) is pre-alpha with unaudited TLS.
+- **No person has reviewed the code yet**, above all the login (`src/login.blood`, `src/passkey.blood`, `src/people.blood`).
+  [Blood](https://github.com/anomalyco/blood/releases/tag/v0.0.30) is pre-alpha and warns against production use of its
+  unaudited TLS and crypto bindings. `src/unseal.blood` still implements AES-CBC and RSA-OAEP decryption for vault entries.
 - The website shows what a security key signs, so whoever controls the browser can show something else.
 - Requests show their raw JSON.
 - Keys that sign requests, or have to be renewed (OAuth).

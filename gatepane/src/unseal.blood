@@ -211,7 +211,7 @@ priv fn decoded(text: str) -> Vec<u8> fails { Failure } {
 
 /// Opens a text like `2.iv|data|mac`. The first half of `key` is for AES, the second one for the MAC.
 pub fn open(key: Vec<u8>, sealed: str) -> Vec<u8> fails { Failure } {
-    let parts = sealed.split("|")
+    let parts = sealed.split_views("|")
     if key.len() != 64 || parts.len() != 3 || !parts[0].starts_with("2.") { fail .Sealed }
     let iv = decoded(parts[0][2..parts[0].len()].clone())?
     let data = decoded(parts[1])?
@@ -232,11 +232,24 @@ pub fn open_shared(der: Vec<u8>, sealed: str) -> Vec<u8> fails { Failure } {
     rsa_oaep(der.view_of(), decoded(sealed[2..sealed.len()].clone())?.view_of())?
 }
 
+@derive(Copy)
+pub enum Kdf {
+    Pbkdf2 { rounds: u32 },
+    Argon2id { params: crypto.argon2.Params },
+}
+
 /// What the password of an account becomes: the key that opens the account's key, and the proof for the login.
-pub fn of_password(email: str, password: str, rounds: u32) -> (Vec<u8>, str) fails { Failure } {
+pub fn of_password(email: str, password: str, kdf: Kdf) -> (Vec<u8>, str) needs { crypto.Crypto } fails { Failure } {
     let secret = std.bytes.of_str(password)
-    let master = std.crypto.pbkdf2_hmac_sha256(secret.view_of(), std.bytes.of_str(email).view_of(), rounds, 32) catch { _ => fail .Sealed }
-    let proof = std.crypto.pbkdf2_hmac_sha256(master.view_of(), secret.view_of(), 1, 32) catch { _ => fail .Sealed }
+    defer secret.zeroize()
+    let salt = std.bytes.of_str(email)
+    let master = match kdf {
+        .Pbkdf2 { rounds } => crypto.pbkdf2.sha256(secret.view_of(), salt.view_of(), rounds, 32) catch { _ => fail .Sealed },
+        .Argon2id { params } => crypto.argon2.hash(secret.view_of(), std.crypto.sha256(salt.view_of()), params, 32) catch { _ => fail .Sealed },
+    }
+    defer master.zeroize()
+    let proof = crypto.pbkdf2.sha256(master.view_of(), secret.view_of(), 1, 32) catch { _ => fail .Sealed }
+    defer proof.zeroize()
     let key: Vec<u8> = []
     for purpose in ["enc", "mac"] {
         let half = std.crypto.hkdf_sha256_expand(master.view_of(), std.bytes.of_str(purpose).view_of(), 32) catch { _ => fail .Sealed }

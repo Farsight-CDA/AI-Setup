@@ -153,6 +153,7 @@ class Login(Case):
         self.assertEqual(self.gate.login(FakeKey(self.folder, self.gate.url)).status, 400)
         challenge = self.gate.post("/api/login/start", {}).json["challenge"]
         signed = key.sign(challenge)
+        self.assertEqual(self.gate.post("/api/login", {**signed, "signature": signed["signature"] + "AAAA"}).status, 400)
         self.assertEqual(self.gate.post("/api/login", {**signed, "id": self.gate.keys["bob"].id}).status, 400)
         self.assertEqual(self.gate.post("/api/login", signed).status, 200)
         self.assertEqual(self.gate.post("/api/login", signed).status, 400, "a signature works twice")
@@ -593,6 +594,15 @@ class Secrets(Case):
     def choose(self, then: str, entry="s-1", name="PostgreSQL Reader"):
         answer = self.gate.admin("PUT", "/secrets", {"secrets": [{"source": "vault", "entry": entry, "name": name, "then": then}]})
         self.assertEqual(answer.status, 204, answer)
+
+    def test_argon2id(self):
+        self.addCleanup(self.vault.set_kdf)
+        self.vault.set_kdf(argon2=True)
+        self.vault.kdf["kdfMemory"] = 2**32 + 64
+        self.assertTrue(self.gate.admin("GET", "/secrets").json["problems"])
+        self.vault.kdf["kdfMemory"] = 64
+        self.choose("allow")
+        self.assertEqual(self.read().body, b"pass word")
 
     def read(self, name="PostgreSQL Reader", field="password", devbox="alice"):
         return self.gate.agent("GET", f"/secrets/{quote(name, safe='')}/{quote(field, safe='')}", devbox=devbox)

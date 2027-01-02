@@ -51,6 +51,7 @@ pub struct People {
 }
 
 /// Somebody who is logged in.
+@sealed
 pub struct Caller {
     pub account: str,
     /// The name of the key that they logged in with, for the log.
@@ -107,7 +108,8 @@ pub fn People.invited(p: People, hash: str, now: std.time.Timestamp) -> Option<s
 pub fn People.log_in(mut p: People, account: str, key: str, hash: str, now: std.time.Timestamp) {
     let .Some(i) = p.find(account) else { return }
     p.accounts[i].logins.retain { l => now.ns < l.until.ns }
-    while p.accounts[i].logins.len() >= MAX_LOGINS { let _ = try p.accounts[i].logins.remove(0) }
+    let count = p.accounts[i].logins.len()
+    if count >= MAX_LOGINS { p.accounts[i].logins.drop_front(count - MAX_LOGINS + 1) }
     p.accounts[i].logins.push(Login { hash: hash.clone(), key: key.clone(), until: later(now, seconds_for(account)) })
 }
 
@@ -185,7 +187,7 @@ pub fn save(config: gatepane.config.Config, p: People) needs { std.sys.Fs } fail
         out.push("keys", gatepane.data.list(move keys))
         out.push("logins", gatepane.data.list(move logins))
         if a.link is .Some(link) { out.push("link", link_json(link)) }
-        accounts.push(a.id.clone(), out.finish())
+        accounts.push(a.id, out.finish())
     }
     write(file_of(config), accounts.finish())?
 }

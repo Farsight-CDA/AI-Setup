@@ -1,12 +1,6 @@
 /// What all connections share, and the few answers that Gatepane writes itself.
 namespace gatepane.app
 
-/// The certificate that a service's programs see.
-pub struct Identity {
-    pub chain_pem: Vec<u8>,
-    pub key_pem: Vec<u8>,
-}
-
 /// Another address than the public one for a host, and the roots that its certificate must end at. For tests.
 pub struct Upstream {
     pub host: str,
@@ -22,10 +16,6 @@ pub struct WebFile {
 
 pub struct App {
     pub config: gatepane.config.Config,
-    /// One per host of each package, in the same order.
-    pub identities: Vec<Vec<Identity>>,
-    /// For the AI's own endpoints.
-    pub agent_identity: Identity,
     pub roots: tls.TrustStore,
     pub upstreams: Vec<Upstream>,
     pub files: Vec<WebFile>,
@@ -83,7 +73,7 @@ pub fn own_error(status: u64, error: str, message: str) -> Own {
 
 /// Sends `own`. False means the connection is over.
 pub fn send_own(mut c: gatepane.conn.Conn, own: Own, method: str, close: bool) -> bool
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 {
     let headers = own.headers.clone()
     if own.status != 204 {
@@ -122,14 +112,14 @@ pub fn log_change(who: str, change: str) needs { std.sys.Stdio, std.sys.Clock } 
 }
 
 /// Writes one line per request: never keys, queries or bodies. `who` is the devbox, or somebody on the website.
-pub fn log(who: str, target: str, method: str, path: str, decision: str, status: u64) needs { std.sys.Stdio, std.sys.Clock } {
-    let end = path.find("?") ?? path.len()
+pub fn log(who: str, target: str, line: gatepane.wire.RequestLine, decision: str, status: u64) needs { std.sys.Stdio, std.sys.Clock } {
+    let end = line.target.find("?") ?? line.target.len()
     std.sys.Stdio.eprintln(std.json.encode(LogLine {
         at: time_text(std.sys.Clock.wall()),
         who: who.clone(),
         target: target.clone(),
-        method: method.clone(),
-        path: path[0..end].clone(),
+        method: line.method.clone(),
+        path: line.target[..end].clone(),
         decision: decision.clone(),
         status,
     }))

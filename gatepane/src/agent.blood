@@ -182,7 +182,7 @@ priv fn decision_of(e: gatepane.store.Entry) -> Decision {
 
 /// Waits for a final state. `None` means that the program hung up, or that there is no such request.
 priv fn wait_for(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, id: str, mut c: gatepane.conn.Conn) -> Option<gatepane.store.Entry>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 {
     let keep = app.config.keep_seconds
     while true {
@@ -195,7 +195,7 @@ priv fn wait_for(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Sto
 
 /// Answers a request that needs approval, whether it's new or was sent before. `None` means the connection is over.
 pub fn answer_asked(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, entry: gatepane.store.Entry, mut c: gatepane.conn.Conn) -> Option<gatepane.app.Own>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 {
     if !(entry.state is .Sending) { return .Some(result_of(entry)) }
     // It's approved, so the answer comes at any moment.
@@ -218,7 +218,7 @@ priv fn unreadable(fault: gatepane.data.Invalid) -> gatepane.app.Own { gatepane.
 
 /// Which secrets there are. The values need another request.
 priv fn list_secrets(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str) -> gatepane.app.Own
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, tls.Tls }
 {
     let all: Vec<gatepane.secrets.Found> = match (try gatepane.secrets.read_all(app, shelf)) {
         .Ok(found) => found.clone(),
@@ -239,7 +239,7 @@ priv fn list_secrets(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store
 
 /// The plain value of one field, if the management or a person allowed the secret. Otherwise, this asks for it.
 priv fn read_secret(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, port: u64, name: str, field: str) -> gatepane.app.Own
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, tls.Tls }
 {
     let all: Vec<gatepane.secrets.Found> = match (try gatepane.secrets.read_all(app, shelf)) {
         .Ok(found) => found.clone(),
@@ -276,7 +276,7 @@ priv fn read_secret(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.
         session: gatepane.helper.session_of(shelf, who, port),
     }
     let limits = gatepane.store.Limits { approval_seconds: app.config.approval_seconds, keep_seconds: app.config.keep_seconds }
-    let asked: Option<gatepane.store.Entry> = gatepane.store.ask(shelf, move draft, limits) catch { _ => .None }
+    let asked = gatepane.store.ask(shelf, move draft, limits) ?? return approval_unavailable()
     let .Some(entry) = asked else { return too_many() }
     if entry.state is .Granted { value_answer(values[0]) } else { result_of(entry) }
 }
@@ -287,11 +287,13 @@ priv fn value_answer(field: gatepane.sources.Field) -> gatepane.app.Own {
     gatepane.app.Own { status: 200, content_type: "text/plain; charset=utf-8", body }
 }
 
+pub fn approval_unavailable() -> gatepane.app.Own { gatepane.app.own_error(503, "approval_unavailable", "Can't create an approval request right now.") }
+
 pub fn too_many() -> gatepane.app.Own { gatepane.app.own_error(429, "too_many_waiting", "Too many requests are waiting for the user already. Withdraw some or wait.") }
 
 /// Answers a request to the AI's own endpoints. `None` means the connection is over.
 pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, who: str, method: str, target: str, data: std.bytes.Bytes, mut c: gatepane.conn.Conn) -> Option<gatepane.app.Own>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Dns, tls.Tls, crypto.Crypto }
 {
     let at = target.find("?") ?? target.len()
     let parts = target[0..at].clone().split("/")
@@ -315,7 +317,8 @@ pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>
         let .Some(field) = gatepane.body.decode_part(parts[3]) else { return .Some(not_found("The field isn't encoded correctly.")) }
         let own = read_secret(app, shelf, who, c.port, name, field)
         let error = gatepane.wire.find_header(own.headers, "Gatepane") ?? "allow"
-        gatepane.metrics.log(shelf, who, "secrets", method, target, if error == "approval_pending" { "approval" } else { error }, own.status)
+        let line = gatepane.wire.RequestLine { method: method.clone(), target: target.clone() }
+        gatepane.metrics.log(shelf, who, "secrets", line, if error == "approval_pending" { "approval" } else { error }, own.status)
         return .Some(own)
     }
     if count == 2 && parts[1] == "requests" {
@@ -335,7 +338,7 @@ pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>
     if count == 4 && parts[1] == "requests" && parts[3] == "note" {
         if method != "POST" { return .Some(wrong_method()) }
         if data.len() > MAX_NOTE { return .Some(gatepane.app.own_error(413, "too_large", "The note can have at most $MAX_NOTE bytes.")) }
-        let text = std.text.from_utf8_slice(data.view_of()) catch { _ => return .Some(gatepane.app.own_error(400, "invalid_body", "The note isn't valid UTF-8.")) }
+        let text = std.text.from_utf8_slice(data.view_of()) ?? return .Some(gatepane.app.own_error(400, "invalid_body", "The note isn't valid UTF-8."))
         let note = std.text.trim(text)
         return .Some(changed_answer(gatepane.store.annotate(shelf, who, parts[2], if note.is_empty() { .None } else { .Some(note.clone()) }, app.config.keep_seconds)))
     }

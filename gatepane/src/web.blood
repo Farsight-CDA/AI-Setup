@@ -222,7 +222,8 @@ priv fn download(data: std.bytes.Bytes, name: str) -> gatepane.app.Own {
     let safe = ""
     for b in std.bytes.of_str(name) {
         let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_'
-        if ok && safe.len() < 100 { safe.push_byte(b) } else if safe.len() < 100 { safe.push("_") }
+        if safe.len() >= 100 { break }
+        if b < 128 && ok { safe.push_byte(b) } else { safe.push("_") }
     }
     if safe.is_empty() { safe = "download" }
     gatepane.app.Own {
@@ -256,7 +257,7 @@ priv fn decided_answer(how: gatepane.store.Decided, state: gatepane.store.State)
 
 /// Approves a waiting request. Depending on what the management chose, a security key has to sign that.
 priv fn approve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, req: gatepane.wire.Request, e: gatepane.store.Entry, data: std.bytes.Bytes) -> gatepane.app.Own
-    needs { std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Random, crypto.Crypto }
 {
     let span: Option<gatepane.secrets.Span> = match (try gatepane.data.parse_json(data.view_of())) {
         .Ok(v) => gatepane.secrets.Span.of(gatepane.data.text_or(v, "for", "")),
@@ -274,7 +275,7 @@ priv fn approve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Stor
         return decided_answer(how, .Granted)
     }
     let how = gatepane.store.decide(shelf, e.who, e.id, .Sending, keep)
-    gatepane.app.log(who, "website", "POST", req.target, "approve:$how", 0)
+    gatepane.app.log(who, "website", req.line(), "approve:$how", 0)
     decided_answer(how, .Sending)
 }
 
@@ -287,7 +288,7 @@ priv fn known_state(name: str) -> bool {
 
 /// Everything below `/api/requests`, with the path already split.
 priv fn answer_requests(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, req: gatepane.wire.Request, parts: Vec<str>, query: str, data: std.bytes.Bytes) -> gatepane.app.Own
-    needs { std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Random, crypto.Crypto }
 {
     let who = s.caller.account.clone()
     let keep = app.config.keep_seconds
@@ -322,7 +323,7 @@ priv fn answer_requests(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.st
         if !reading { return wrong }
         let .Some(e) = gatepane.store.get(shelf, who, id, keep) else { return not_found() }
         let files = parts_of(e, true)
-        let at = std.text.parse_u64(parts[5]) catch { _ => return not_found() }
+        let at = std.num.parse_u64(parts[5]) ?? return not_found()
         if at >= files.len() { return not_found() }
         return download(files[at].data, files[at].filename ?? "download")
     }
@@ -333,7 +334,7 @@ priv fn answer_requests(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.st
             return approve(app, shelf, s, req, e, data)
         }
         let how = gatepane.store.decide(shelf, who, id, .Denied, keep)
-        gatepane.app.log(gatepane.login.who(s.caller), "website", "POST", req.target, "deny:$how", 0)
+        gatepane.app.log(gatepane.login.who(s.caller), "website", req.line(), "deny:$how", 0)
         return decided_answer(how, .Denied)
     }
     not_found()
@@ -359,7 +360,7 @@ priv fn answer_grants(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.stor
 }
 
 /// Sends every change of the requests until the client hangs up or the login ends.
-priv fn stream_events(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, mut c: gatepane.conn.Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn stream_events(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, mut c: gatepane.conn.Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\nretry: 2000\n\n"
     if (try c.write_all(std.bytes.of_str(head), gatepane.app.from_now(gatepane.app.IDLE))) is .Err(_) { return }
     let seen: u64 = 0
@@ -388,7 +389,7 @@ priv fn wrong_method() -> gatepane.app.Own { gatepane.app.own_error(405, "method
 
 /// Answers one request. `None` means the connection is over.
 priv fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, req: gatepane.wire.Request, data: std.bytes.Bytes, mut c: gatepane.conn.Conn) -> Option<gatepane.app.Own>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Dns }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Dns, crypto.Crypto, tls.Tls }
 {
     let at = req.target.find("?") ?? req.target.len()
     let query = if at < req.target.len() { req.target[at + 1..req.target.len()].clone() } else { "" }
@@ -449,7 +450,7 @@ priv fn static_file(app: gatepane.app.App, path: str) -> gatepane.app.Own {
 }
 
 /// Serves one connection until it's over.
-pub fn serve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, move c: gatepane.conn.Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Dns } {
+pub fn serve(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, move c: gatepane.conn.Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Dns, tls.Tls, crypto.Crypto } {
     while true {
         let req: gatepane.wire.Request = match (try gatepane.wire.read_request(mut c, gatepane.app.from_now(gatepane.app.KEEP_ALIVE))) {
             .Ok(found) => found,

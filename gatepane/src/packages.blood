@@ -109,7 +109,8 @@ priv fn read_route(v: std.json.Value, dir: str, hosts: Vec<Host>, action: str, m
     place = "$action, $text"
     gatepane.data.only(v, ["route", "query", "body", "identified_by"], place)?
     let .Some(asked) = v.get_view("query") else { fail bad("$place needs query: none, any or a schema file.") }
-    let query = match read_content(asked.to_owned(), dir, "$place, query", mut used)? {
+    let patterns = gatepane.schema.Patterns.new()
+    let query = match read_content(asked.to_owned(), dir, "$place, query", mut used, mut patterns)? {
         .None => std.json.Value.Null,
         .Any => std.json.Value.Bool { value: true },
         .Schema { schema } => schema.clone(),
@@ -121,7 +122,7 @@ priv fn read_route(v: std.json.Value, dir: str, hosts: Vec<Host>, action: str, m
     let reading = method == "GET" || method == "HEAD"
     if v.get_view("body") is .Some(found) {
         if reading { fail bad("$place can't have a body.") }
-        match read_content(found.to_owned(), dir, "$place, body", mut used)? {
+        match read_content(found.to_owned(), dir, "$place, body", mut used, mut patterns)? {
             .None => (),
             .Any => body_kind = .Any,
             .Schema { schema } => {
@@ -138,7 +139,7 @@ priv fn read_route(v: std.json.Value, dir: str, hosts: Vec<Host>, action: str, m
         if !(body_kind is .Schema) { fail bad("$place is identified by $field, so it needs a schema for its body.") }
         marks.push(field, fixed_at(body, field, place)?)
     }
-    gatepane.rules.Route { method, host, path, fixed, query, body_kind, body, marks: marks.finish() }
+    gatepane.rules.Route { method, host, path, fixed, query, body_kind, body, patterns, marks: marks.finish() }
 }
 
 priv const SCHEMA: str = ".schema.yaml"
@@ -152,7 +153,7 @@ priv enum Content {
 
 /// Reads `none`, `any` or the schema in a file such as `invoices.finalize.schema.yaml`. Every file belongs to
 /// one route, so that a change never affects another one.
-priv fn read_content(v: std.json.Value, dir: str, place: str, mut used: Vec<str>) -> Content needs { std.sys.Fs } fails { gatepane.data.Invalid } {
+priv fn read_content(v: std.json.Value, dir: str, place: str, mut used: Vec<str>, mut patterns: gatepane.schema.Patterns) -> Content needs { std.sys.Fs } fails { gatepane.data.Invalid } {
     let name = v.as_str() ?? ""
     if name == "none" { return .None }
     if name == "any" { return .Any }
@@ -161,14 +162,14 @@ priv fn read_content(v: std.json.Value, dir: str, place: str, mut used: Vec<str>
     if used.contains(name) { fail bad("$place uses $name, which already belongs to another route. Every route needs its own.") }
     used.push(name.clone())
     let schema = gatepane.data.read_yaml(std.path.join(std.path.join(dir, "actions"), name))?
-    gatepane.schema.verify(schema, place)?
+    gatepane.schema.verify(schema, place, mut patterns)?
     .Schema { schema }
 }
 
 /// The value that the schema fixes at `path`. The field has to be required all the way.
 priv fn fixed_at(s: std.json.Value, path: str, place: str) -> std.json.Value fails { gatepane.data.Invalid } {
     let cur = s.clone()
-    for part in path.split(".") {
+    for part in path.split_views(".") {
         let required = false
         if cur.get_view("required") is .Some(.List { items }) { for item in items.view_of() { if gatepane.data.show(item) == part { required = true } } }
         let props = gatepane.data.map_at(cur, "properties")
@@ -238,7 +239,7 @@ pub fn load(root: str, name: str) -> Package needs { std.sys.Fs } fails { gatepa
         actions.push(read_action(std.path.join(folder, file.name), action, dir, hosts, "$place, $action", mut used)?)
     }
     if actions.is_empty() { fail bad("$place has no actions.") }
-    for name in schemas { if !used.contains(name) { fail bad("$place has the schema $name, which no route uses.") } }
+    for file in schemas { if !used.contains(file) { fail bad("$place has the schema $file, which no route uses.") } }
     Package {
         name: name.clone(),
         title: gatepane.data.text_or(v, "title", name),

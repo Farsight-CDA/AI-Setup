@@ -100,12 +100,32 @@ pub fn read_assertion(v: std.json.Value) -> Assertion fails { gatepane.data.Inva
     }
 }
 
+/// WebAuthn sends a DER sequence of two unsigned integers. AWS-LC expects two 32-byte fields.
+priv fn signature(der: [u8]) -> crypto.p256.Signature fails { tls.BadDer, crypto.Error } {
+    if der.len > 72 { fail tls.BadDer { at: 0 } }
+    let outer = tls.DerReader.new(der)
+    let seq = outer.expect(der, 0x30)?
+    outer.finish()?
+    let pair = outer.enter(seq)?
+    let raw: [u8; 64] = [0; 64]
+    for end in [32u64, 64u64] {
+        let part = tls.der_uint(der, pair.expect(der, 2)?)?
+        let n = part.len.to_u64()
+        if n > 32 { fail tls.BadDer { at: part.off.to_u64() } }
+        for i in 0..n { raw[end - n + i] = der[part.off.to_u64() + i] }
+    }
+    pair.finish()?
+    crypto.p256.Signature.from_bytes(raw)?
+}
+
 /// Fails unless `point` signed this purpose, once and just now. `pin` asks for the PIN, too, and not only for a touch.
-pub fn check(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, point: Vec<u8>, a: Assertion, purpose: str, pin: bool) needs { std.sys.Clock } fails { gatepane.data.Invalid } {
+pub fn check(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, point: Vec<u8>, a: Assertion, purpose: str, pin: bool) needs { std.sys.Clock, crypto.Crypto } fails { gatepane.data.Invalid } {
     let _ = check_auth(app, a.auth, pin)?
     let signed = a.auth.clone()
     for b in std.crypto.sha256(a.client.view_of()) { signed.push(b) }
-    tls.ecdsa_verify(.P256, point.view_of(), std.crypto.sha256(signed.view_of()), a.signature.view_of()) catch { _ => fail bad("The signature is wrong.") }
+    let key = crypto.p256.PublicKey.from_uncompressed(point.view_of()) catch { _ => fail bad("The security key's public key is invalid.") }
+    let sig = signature(a.signature.view_of()) catch { _ => fail bad("The signature is wrong.") }
+    if !(key.verify(signed.view_of(), sig) ?? false) { fail bad("The signature is wrong.") }
     // Last, so that a wrong signature doesn't use up the challenge of somebody else.
     check_client(app, shelf, a.client, "webauthn.get", purpose)?
 }

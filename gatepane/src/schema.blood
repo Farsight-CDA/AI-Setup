@@ -6,6 +6,13 @@ namespace gatepane.schema
 
 pub const MAX_PROBLEMS: u64 = 5
 
+/// Shared by the query and body of one route. Only package loading compiles patterns.
+pub struct Patterns {
+    priv compiled: std.BTreeMap<str, regex.Matcher>,
+}
+
+pub fn Patterns.new() -> Patterns { Patterns { compiled: std.BTreeMap.new<str, regex.Matcher>() } }
+
 pub struct Problem {
     pub field: str,
     pub message: str,
@@ -20,7 +27,7 @@ priv const KEYWORDS: [str; 20] = [
 priv fn bad(message: str) -> gatepane.data.Invalid { gatepane.data.Invalid { message: message.clone() } }
 
 /// Refuses schemas with anything this check doesn't know, so that no part of a rule is ignored.
-pub fn verify(s: std.json.Value, place: str) fails { gatepane.data.Invalid } {
+pub fn verify(s: std.json.Value, place: str, mut patterns: Patterns) fails { gatepane.data.Invalid } {
     if s is .Bool { value } {
         if value { return }
         fail bad("$place can't be false. Leave the field out instead.")
@@ -60,21 +67,26 @@ pub fn verify(s: std.json.Value, place: str) fails { gatepane.data.Invalid } {
         }
     }
     if s.get_view("pattern") is .Some(found) {
-        let text = found.as_str() ?? ""
-        if (try regex.Matcher.compile(text, regex.CompileOptions {})) is .Err(_) { fail bad("$place.pattern isn't a valid expression.") }
+        let .Some(text) = found.as_str() else { fail bad("$place.pattern has to be text.") }
+        if !patterns.compiled.contains(text) {
+            let matcher = regex.Matcher.compile(text, regex.CompileOptions { max_ops: .Some(4096) }) catch {
+                _ => fail bad("$place.pattern isn't a valid expression or is too complex.")
+            }
+            patterns.compiled.insert(text.clone(), move matcher)
+        }
     }
     if s.get_view("properties") is .Some(found) {
         if !found.is_object() { fail bad("$place.properties has to be a map.") }
         if found is .Object { keys, values } {
-            for i in 0..keys.len() { verify(values[i], "$place.${keys[i]}")? }
+            for i in 0..keys.len() { verify(values[i], "$place.${keys[i]}", mut patterns)? }
         }
     }
-    if s.get_view("items") is .Some(found) { verify(found, "$place.items")? }
+    if s.get_view("items") is .Some(found) { verify(found, "$place.items", mut patterns)? }
     if s.get_view("additionalProperties") is .Some(found) {
-        if !found.is_bool() { verify(found, "$place.additionalProperties")? }
+        if !found.is_bool() { verify(found, "$place.additionalProperties", mut patterns)? }
     }
     if s.get_view("anyOf") is .Some(.List { items }) {
-        for i in 0..items.len() { verify(items[i], "$place.anyOf[$i]")? }
+        for i in 0..items.len() { verify(items[i], "$place.anyOf[$i]", mut patterns)? }
     }
 }
 
@@ -151,7 +163,7 @@ priv fn limit_text(s: std.json.Value, name: str) -> str {
 }
 
 /// Adds everything that's wrong with `v` to `problems`, at most `MAX_PROBLEMS`.
-pub fn check(v: std.json.Value, s: std.json.Value, place: str, mut problems: Vec<Problem>) {
+pub fn check(v: std.json.Value, s: std.json.Value, patterns: Patterns, place: str, mut problems: Vec<Problem>) {
     if s.is_bool() || problems.len() >= MAX_PROBLEMS { return }
     let kinds = types_of(s)
     if !kinds.is_empty() {
@@ -175,17 +187,16 @@ pub fn check(v: std.json.Value, s: std.json.Value, place: str, mut problems: Vec
         if !fits { add(mut problems, place, "Has to be one of: ${std.text.join(words, ", ")}.") }
     }
     if s.get_view("anyOf") is .Some(.List { items }) {
-        let fits = false
-        for item in items.view_of() {
+        let fits = for item in items.view_of() {
             let found: Vec<Problem> = []
-            check(v, item, place, mut found)
-            if found.is_empty() { fits = true }
-        }
+            check(v, item, patterns, place, mut found)
+            if found.is_empty() { break true }
+        } else { false }
         if !fits { add(mut problems, place, "Doesn't have an allowed structure.") }
     }
     match v {
         .Number => check_number(v, s, place, mut problems),
-        .Str { value } => check_text(value, s, place, mut problems),
+        .Str { value } => check_text(value, s, patterns, place, mut problems),
         .List { items } => {
             let count = items.len().to_f64()
             if limit_of(s, "maxItems") is .Some(max) {
@@ -197,7 +208,7 @@ pub fn check(v: std.json.Value, s: std.json.Value, place: str, mut problems: Vec
             if s.get_view("items") is .Some(inner) {
                 for i in 0..items.len() {
                     if problems.len() >= MAX_PROBLEMS { return }
-                    check(items[i], inner, "$place[$i]", mut problems)
+                    check(items[i], inner, patterns, "$place[$i]", mut problems)
                 }
             }
         },
@@ -211,7 +222,7 @@ pub fn check(v: std.json.Value, s: std.json.Value, place: str, mut problems: Vec
                 if s.get_view("properties") is .Some(props) {
                     if props.get_view(keys[i]) is .Some(inner) {
                         known = true
-                        check(values[i], inner, name, mut problems)
+                        check(values[i], inner, patterns, name, mut problems)
                     }
                 }
                 if known || !described { continue }
@@ -219,7 +230,7 @@ pub fn check(v: std.json.Value, s: std.json.Value, place: str, mut problems: Vec
                     if extra is .Bool { value } {
                         if !value { add(mut problems, name, "This field isn't allowed.") }
                     } else {
-                        check(values[i], extra, name, mut problems)
+                        check(values[i], extra, patterns, name, mut problems)
                     }
                 }
             }
@@ -250,19 +261,20 @@ priv fn check_number(v: std.json.Value, s: std.json.Value, place: str, mut probl
     }
 }
 
-priv fn check_text(value: str, s: std.json.Value, place: str, mut problems: Vec<Problem>) {
-    let count: u64 = 0
-    for _c in value.chars() { count += 1 }
-    if limit_of(s, "maxLength") is .Some(max) {
+priv fn check_text(value: str, s: std.json.Value, patterns: Patterns, place: str, mut problems: Vec<Problem>) {
+    let min_length = limit_of(s, "minLength")
+    let max_length = limit_of(s, "maxLength")
+    let count = if min_length is .Some(_) || max_length is .Some(_) { value.char_count() } else { 0 }
+    if max_length is .Some(max) {
         if count.to_f64() > max { add(mut problems, place, "Has $count characters, at most ${limit_text(s, "maxLength")} are allowed.") }
     }
-    if limit_of(s, "minLength") is .Some(min) {
+    if min_length is .Some(min) {
         if count.to_f64() < min { add(mut problems, place, "Has $count characters, at least ${limit_text(s, "minLength")} are needed.") }
     }
     if s.get_view("pattern") is .Some(found) {
-        let fits = match (try regex.Matcher.compile(found.as_str() ?? "", regex.CompileOptions {})) {
-            .Ok(m) => regex.is_match(m, value),
-            .Err(_) => false,
+        let fits = match patterns.compiled.get_view(found.as_str() ?? "") {
+            .Some(m) => regex.is_match(m, value),
+            .None => false,
         }
         if !fits { add(mut problems, place, "Doesn't have the expected format.") }
     }

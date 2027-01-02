@@ -120,7 +120,7 @@ pub fn only(v: std.json.Value, known: Vec<str>, place: str) fails { Invalid } {
 /// The value at a path such as `address.name` or `lineItems.length`.
 pub fn at_path(v: std.json.Value, path: str) -> Option<std.json.Value> {
     let cur = v.clone()
-    for part in path.split(".") {
+    for part in path.split_views(".") {
         if part == "length" && cur.is_array() {
             cur = std.json.Value.from_u64(cur.len())
             continue
@@ -135,7 +135,7 @@ pub fn at_path(v: std.json.Value, path: str) -> Option<std.json.Value> {
 /// Whether some part of `path` is only there in another upper or lower case spelling.
 pub fn misspelled(v: std.json.Value, path: str) -> bool {
     let cur = v.clone()
-    for part in path.split(".") {
+    for part in path.split_views(".") {
         for name in names_of(cur) {
             if name != part && std.text.eq_ignore_ascii_case(name, part) { return true }
         }

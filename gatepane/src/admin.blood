@@ -94,7 +94,7 @@ priv fn list(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>)
 }
 
 /// All secrets with what's chosen for them. The ones with a choice are there even if their source can't be read.
-priv fn list_secrets(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>) -> gatepane.app.Own needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } {
+priv fn list_secrets(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>) -> gatepane.app.Own needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, tls.Tls } {
     let out = SecretInfos { secrets: [], problems: [] }
     let levels = gatepane.store.levels(shelf)
     for source in app.config.ai_secrets {
@@ -179,7 +179,7 @@ priv fn put(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, 
 
 /// Everything below `/api/manage`, with `rest` as the parts after it.
 pub fn answer(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: gatepane.login.Session, req: gatepane.wire.Request, rest: Vec<str>, data: std.bytes.Bytes) -> gatepane.app.Own
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Dns, crypto.Crypto, tls.Tls }
 {
     let who = gatepane.login.who(s.caller)
     let reading = req.method == "GET" || req.method == "HEAD"

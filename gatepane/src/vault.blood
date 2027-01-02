@@ -56,9 +56,9 @@ priv enum Step {
     Known { session: Option<Session>, problem: str },
 }
 
-priv struct Reply {
-    status: u64,
-    body: std.json.Value,
+priv enum Request {
+    Get { token: str },
+    Post { content_type: str, body: str },
 }
 
 /// Why there's no new state.
@@ -85,13 +85,13 @@ pub fn read_server(url: str, place: str) -> (str, u16) fails { gatepane.data.Inv
     let parts = url[8..url.len()].clone().split(":")
     if parts.len() > 2 || (try tls.ServerName.parse(parts[0])) is .Err(_) { fail wrong }
     if parts.len() == 1 { return (parts[0].clone(), 443) }
-    let port = std.text.parse_u64(parts[1]) catch { _ => fail wrong }
+    let port = std.num.parse_u64(parts[1]) catch { _ => fail wrong }
     if port == 0 || port > 65_535 { fail wrong }
     (parts[0].clone(), port.to_u16())
 }
 
-priv fn call(app: gatepane.app.App, a: Account, token: str, method: str, target: str, content_type: str, body: str) -> Reply
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { Trouble }
+priv fn call(app: gatepane.app.App, a: Account, target: str, request: Request) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls } fails { Trouble }
 {
     let c = gatepane.forward.connect(app, a.host, a.port) catch { _ => fail .Gone }
     defer c.close()
@@ -102,22 +102,27 @@ priv fn call(app: gatepane.app.App, a: Account, token: str, method: str, target:
         gatepane.app.header("Bitwarden-Client-Version", CLIENT_VERSION),
         gatepane.app.header("Connection", "close"),
     ]
-    if !token.is_empty() { headers.push(gatepane.app.header("Authorization", "Bearer $token")) }
-    let content = std.bytes.of_str(body)
-    if method == "POST" {
-        headers.push(gatepane.app.header("Content-Type", content_type))
-        headers.push(gatepane.app.header("Content-Length", "${content.len()}"))
+    let method = match request {
+        .Get { token } => {
+            headers.push(gatepane.app.header("Authorization", "Bearer $token"))
+            "GET"
+        },
+        .Post { content_type, body } => {
+            headers.push(gatepane.app.header("Content-Type", content_type))
+            headers.push(gatepane.app.header("Content-Length", "${body.len()}"))
+            "POST"
+        },
     }
     let until = gatepane.app.from_now(ANSWER_SECONDS * gatepane.app.SECOND)
-    c.write_all(gatepane.wire.head_bytes("$method $target HTTP/1.1", headers).view_of(), until) catch { _ => fail .Gone }
-    c.write_all(content.view_of(), until) catch { _ => fail .Gone }
+    let out = gatepane.wire.head_bytes("$method $target HTTP/1.1", headers)
+    if request is .Post { body, .. } { out.push_str(body) }
+    c.write_all(out.view_of(), until) catch { _ => fail .Gone }
     let reply = gatepane.wire.read_reply(mut c, method, until) catch { _ => fail .Gone }
     let read = gatepane.wire.read_all(mut c, reply.framing, MAX_VAULT, false, ANSWER_SECONDS * gatepane.app.SECOND) catch { _ => fail .Gone }
     let .Some(bytes) = read else { fail Trouble.Strange { message: "is too large" } }
     if reply.status == 400 || reply.status == 401 || reply.status == 403 { fail .Refused }
     if reply.status != 200 { fail .Gone }
-    let v = std.json.Value.parse_bytes(bytes.view_of()) catch { _ => fail Trouble.Strange { message: "gave an answer that isn't JSON" } }
-    Reply { status: reply.status, body: v }
+    std.json.Value.parse_bytes(bytes.view_of()) catch { _ => fail Trouble.Strange { message: "gave an answer that isn't JSON" } }
 }
 
 priv fn form(fields: Vec<(str, str)>) -> str {
@@ -137,32 +142,47 @@ priv fn device_id(email: str) -> str {
     "${hex[0..8]}-${hex[8..12]}-4${hex[13..16]}-8${hex[17..20]}-${hex[20..32]}"
 }
 
+/// The server chooses the cost of each login. Check the bounds before narrowing or allocating.
+priv fn derivation(kdf: std.json.Value) -> gatepane.unseal.Kdf fails { Trouble } {
+    let rounds = if kdf.get_view("kdfIterations") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+    let kind = if kdf.get_view("kdf") is .Some(n) { n.as_u64() ?? std.u64.MAX } else { 0 }
+    if kind == 0 && rounds >= 5_000 && rounds <= 5_000_000 { return .Pbkdf2 { rounds: rounds.to_u32() } }
+    if kind == 1 {
+        let mib = if kdf.get_view("kdfMemory") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+        let lanes = if kdf.get_view("kdfParallelism") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+        if rounds >= 2 && rounds <= 10 && mib >= 16 && mib <= 128 && lanes >= 1 && lanes <= 16 {
+            return .Argon2id { params: crypto.argon2.Params {
+                mem_kib: (mib * 1024).to_u32(), iterations: rounds.to_u32(), parallelism: lanes.to_u32(), variant: .Argon2id,
+            } }
+        }
+    }
+    fail Trouble.Strange { message: "uses unsupported password derivation settings" }
+}
+
 /// Logs in, and gives the token and the key that opens the account's key.
 priv fn log_in(app: gatepane.app.App, a: Account) -> (str, Vec<u8>)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { Trouble }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, tls.Tls } fails { Trouble }
 {
     let password = std.sys.Fs.read_text(a.password_file) catch { _ => fail Trouble.Strange { message: "has no readable password file" } }
+    defer password.zeroize()
     let email = gatepane.wire.lower(a.email)
     let question = std.json.object()
     question.push("email", gatepane.data.text(email))
-    let kdf = call(app, a, "", "POST", "/identity/accounts/prelogin", "application/json", question.finish().encode())?.body
-    let rounds = if kdf.get_view("kdfIterations") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
-    let kind = if kdf.get_view("kdf") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
-    if kind != 0 || rounds < 5_000 || rounds > 5_000_000 { fail Trouble.Strange { message: "has to use PBKDF2 as the KDF algorithm of the account" } }
-    let (key, proof) = gatepane.unseal.of_password(email, std.text.trim(password), rounds.to_u32()) catch { _ => fail Trouble.Strange { message: "has a password that can't be used" } }
+    let kdf = call(app, a, "/identity/accounts/prelogin", .Post { content_type: "application/json", body: question.finish().encode() })?
+    let (key, proof) = gatepane.unseal.of_password(email, std.text.trim(password), derivation(kdf)?) catch { _ => fail Trouble.Strange { message: "has a password that can't be used" } }
     let body = form([
         ("grant_type", "password"), ("username", email.clone()), ("password", proof), ("scope", "api offline_access"), ("client_id", "cli"),
         ("deviceType", "25"), ("deviceIdentifier", device_id(email)), ("deviceName", "gatepane"),
     ])
-    let answer = call(app, a, "", "POST", "/identity/connect/token", "application/x-www-form-urlencoded", body)?.body
+    let answer = call(app, a, "/identity/connect/token", .Post { content_type: "application/x-www-form-urlencoded", body })?
     let .Some(token) = gatepane.data.field_text(answer, "access_token") else { fail Trouble.Strange { message: "gave no token" } }
     (token, key)
 }
 
 priv fn revision_of(app: gatepane.app.App, a: Account, token: str) -> str
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { Trouble }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls } fails { Trouble }
 {
-    call(app, a, token, "GET", "/api/accounts/revision-date", "", "")?.body.encode()
+    call(app, a, "/api/accounts/revision-date", .Get { token: token.clone() })?.encode()
 }
 
 priv fn list_at(v: std.json.Value, name: str) -> Vec<std.json.Value> {
@@ -173,11 +193,11 @@ priv fn list_at(v: std.json.Value, name: str) -> Vec<std.json.Value> {
 
 /// Gets the whole vault. Without `known`, the key of the account is opened with `password_key`.
 priv fn fetch(app: gatepane.app.App, a: Account, token: str, password_key: Vec<u8>, known: Option<Session>) -> Session
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { Trouble }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls } fails { Trouble }
 {
     // First the time, so that a change in between is noticed the next time.
     let revision = revision_of(app, a, token)?
-    let all = call(app, a, token, "GET", "/api/sync?excludeDomains=true", "", "")?.body
+    let all = call(app, a, "/api/sync?excludeDomains=true", .Get { token: token.clone() })?
     let profile = gatepane.data.map_at(all, "profile")
     let own_key: Vec<u8> = if known is .Some(old) {
         old.own_key.clone()
@@ -198,7 +218,7 @@ priv fn fetch(app: gatepane.app.App, a: Account, token: str, password_key: Vec<u
 
 /// The current state, starting from the old one.
 priv fn renew(app: gatepane.app.App, a: Account, old: Option<Session>) -> Session
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { Trouble }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, tls.Tls } fails { Trouble }
 {
     if old is .Some(s) {
         match (try revision_of(app, a, s.token)) {
@@ -215,7 +235,7 @@ priv fn renew(app: gatepane.app.App, a: Account, old: Option<Session>) -> Sessio
 /// Asks the server for changes. Whoever comes while somebody else already asks gets the next result, so that many at
 /// once don't become many logins. The text says why the state may be old.
 priv fn current(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, a: Account, name: str) -> (Option<Session>, str)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, tls.Tls }
 {
     let arrived = std.sys.Clock.now()
     let account = "${a.host}:${a.port}/${a.email}"
@@ -290,7 +310,7 @@ priv fn open_item(s: Session, item: std.json.Value, id: str) -> Item fails { gat
 
 /// All entries, and why they may be old. Fails if there's nothing at all.
 pub fn items(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, a: Account, name: str) -> (Vec<Item>, str)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { gatepane.data.Invalid }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, tls.Tls } fails { gatepane.data.Invalid }
 {
     let (state, problem) = current(app, shelf, a, name)
     let .Some(session) = state else { fail bad(problem) }
@@ -300,7 +320,7 @@ pub fn items(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>,
         if gatepane.data.field_text(item, "deletedDate") is .Some(_) { continue }
         let id = gatepane.data.text_or(item, "id", "")
         // One entry in a format that's too new shouldn't hide all others.
-        out.push(open_item(session, item, id) catch { _ => Item { id: id.clone(), name: "Unreadable entry $id", fields: [] } })
+        out.push(open_item(session, item, id) ?? Item { id: id.clone(), name: "Unreadable entry $id", fields: [] })
     }
     (out, problem)
 }

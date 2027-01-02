@@ -72,7 +72,7 @@ pub fn read_config(name: str, v: std.json.Value, base: str) -> Source fails { ga
 
 /// All entries with everything in them, and why they may be old.
 pub fn read_secrets(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, source: Source) -> (Vec<Secret>, str)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { gatepane.data.Invalid }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, tls.Tls } fails { gatepane.data.Invalid }
 {
     let out: Vec<Secret> = []
     match source.kind {

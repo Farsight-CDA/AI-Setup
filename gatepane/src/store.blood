@@ -104,6 +104,7 @@ pub const MAX_WAITING: u64 = 50
 priv const MAX_BYTES: u64 = 1_073_741_824
 priv const SECOND: u64 = 1_000_000_000
 
+@derive(Copy)
 pub struct Limits {
     pub approval_seconds: u64,
     pub keep_seconds: u64,

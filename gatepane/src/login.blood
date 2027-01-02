@@ -8,6 +8,7 @@ priv const MANAGEMENT_COOKIE: str = "__Host-gatepane-management"
 priv const CONFIRMATION: str = "Gatepane-Confirmation"
 
 /// Somebody who is logged in, and how.
+@sealed
 pub struct Session {
     pub caller: gatepane.people.Caller,
     pub hash: str,
@@ -111,7 +112,7 @@ pub fn who(caller: gatepane.people.Caller) -> str { "${caller.account} (${caller
 priv fn cookie_value(req: gatepane.wire.Request, name: str) -> Option<str> {
     for h in req.headers {
         if !gatepane.wire.same(h.name, "Cookie") { continue }
-        for part in h.value.split(";") {
+        for part in h.value.split_views(";") {
             let one = std.text.trim(part)
             if one.starts_with("$name=") { return .Some(one[name.len() + 1..one.len()].clone()) }
         }
@@ -142,7 +143,7 @@ priv fn purpose_of(s: Session, req: gatepane.wire.Request, data: std.bytes.Bytes
 /// Checks that a security key of this account signed exactly this approval: the method, the address and the body. Otherwise,
 /// the answer has the challenge for it, and the browser sends the same request again with the signature.
 pub fn confirm(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, s: Session, req: gatepane.wire.Request, data: std.bytes.Bytes) -> Option<gatepane.app.Own>
-    needs { std.sys.Clock, std.sys.Random }
+    needs { std.sys.Clock, std.sys.Random, crypto.Crypto }
 {
     let purpose = purpose_of(s, req, data)
     try {
@@ -197,7 +198,7 @@ priv fn start(app: gatepane.app.App) -> gatepane.app.Own needs { std.sys.Clock, 
 }
 
 priv fn finish(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, v: std.json.Value) -> gatepane.app.Own
-    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { gatepane.data.Invalid }
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, crypto.Crypto } fails { gatepane.data.Invalid }
 {
     let a = gatepane.passkey.read_assertion(v)?
     let .Some((account, key)) = gatepane.store.people(shelf).key(a.id) else { fail bad("This security key isn't registered here. Ask for a new link if it should be.") }
@@ -212,7 +213,8 @@ priv fn make_code(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.St
     let now = std.sys.Clock.now() / gatepane.app.SECOND
     shelf.with { mut store =>
         store.codes.retain { c => now < c.ends }
-        while store.codes.len() >= MAX_CODES { let _ = try store.codes.remove(0) }
+        let count = store.codes.len()
+        if count >= MAX_CODES { store.codes.drop_front(count - MAX_CODES + 1) }
         store.codes.push(Code { hash: hash.clone(), login: s.hash.clone(), ends: now + CODE_SECONDS })
     }
     gatepane.app.log_change(who(s.caller), "got a code to log in with an app")
@@ -290,7 +292,7 @@ priv fn accept(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store
 
 /// Everything that works without a login: `/api/login` and `/api/link`. Without a signature, a code or a link, nothing happens here.
 pub fn answer_open(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, path: str, data: std.bytes.Bytes) -> gatepane.app.Own
-    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio }
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, crypto.Crypto }
 {
     try {
         if path == "/api/login/start" { return start(app)? }

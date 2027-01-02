@@ -61,7 +61,7 @@ priv fn listen_on_interface(name: str, port: u16) -> std.os.Fd needs { std.os.Li
 
 priv fn listen(place: str) -> std.os.Fd needs { std.sys.Net, std.os.Libc } fails { gatepane.data.Invalid } {
     if gatepane.config.interface_of(place) is .Some(name) {
-        let port = std.text.parse_u64(place[name.len() + 1..place.len()]) catch { _ => 0 }
+        let port = std.num.parse_u64(place[name.len() + 1..]) ?? 0
         if port == 0 || port > 65_535 { fail bad("$place needs a port.") }
         return listen_on_interface(name, port.to_u16())?
     }
@@ -78,17 +78,7 @@ priv fn open_app(path: str, parts: str) -> gatepane.app.App
     needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } fails { gatepane.data.Invalid }
 {
     let config = gatepane.config.load(path, parts)?
-    let ca = gatepane.authority.open(config.ca_certificate, config.ca_key)?
     std.sys.Fs.make_dir_all(config.data_dir) catch { _ => fail bad("${config.data_dir} can't be created.") }
-    let identities: Vec<Vec<gatepane.app.Identity>> = []
-    for service in config.services {
-        let own: Vec<gatepane.app.Identity> = []
-        for host in service.package.hosts {
-            let (chain_pem, key_pem) = gatepane.authority.issue(ca, host.name)?
-            own.push(gatepane.app.Identity { chain_pem, key_pem })
-        }
-        identities.push(own)
-    }
     let upstreams: Vec<gatepane.app.Upstream> = []
     for other in config.upstreams {
         let pem = std.sys.Fs.read(other.ca) catch { _ => fail bad("${other.ca} can't be read.") }
@@ -102,14 +92,12 @@ priv fn open_app(path: str, parts: str) -> gatepane.app.App
     }
     let raw = std.sys.Random.bytes(32) catch { _ => fail bad("There's no randomness.") }
     let secret = tls.array32(raw.view_of())
-    let (agent_chain, agent_key) = gatepane.authority.issue(ca, config.agent_host)?
-    let agent_identity = gatepane.app.Identity { chain_pem: agent_chain, key_pem: agent_key }
-    gatepane.app.App { config, identities, agent_identity, roots, upstreams, files, secret, started: std.sys.Clock.wall() }
+    gatepane.app.App { config, roots, upstreams, files, secret, started: std.sys.Clock.wall() }
 }
 
 /// Takes connections one after the other, forever. For the agents, `devbox` is where they come from.
-priv fn run_worker(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, listener: std.os.Fd, side: Side, devbox: str)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs, std.os.Libc }
+priv fn run_worker(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, server: std.sync.Mutex<tls.Server>, listener: std.os.Fd, side: Side, devbox: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs, std.os.Libc, tls.Tls, crypto.Crypto }
 {
     while true {
         match (try std.sys.Net.accept(listener)) {
@@ -121,7 +109,7 @@ priv fn run_worker(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.S
                     match side {
                         .Agents => {
                             shelf.with { mut s => s.counts.connections += 1 }
-                            gatepane.proxy.serve(app, shelf, devbox, move c)
+                            gatepane.proxy.serve(app, shelf, server, devbox, move c)
                             shelf.with { mut s => s.counts.connections -= 1 }
                         },
                         .Website => gatepane.web.serve(app, shelf, move c),
@@ -135,16 +123,18 @@ priv fn run_worker(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.S
 }
 
 /// The port for Prometheus is optional.
-priv fn run_metrics(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, listener: Option<std.os.Fd>)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs, std.os.Libc }
+priv fn run_metrics(app: gatepane.app.App, shelf: std.sync.Mutex<gatepane.store.Store>, server: std.sync.Mutex<tls.Server>, listener: Option<std.os.Fd>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio, std.sys.Fs, std.os.Libc, tls.Tls, crypto.Crypto }
 {
-    if listener is .Some(fd) { run_worker(app, shelf, fd, .Metrics, "") }
+    if listener is .Some(fd) { run_worker(app, shelf, server, fd, .Metrics, "") }
 }
 
 priv fn run(path: str, parts: str)
-    needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } fails { gatepane.data.Invalid }
+    needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, tls.Tls, crypto.Crypto } fails { gatepane.data.Invalid }
 {
     let app = open_app(path, parts)?
+    let server = std.sync.Mutex.new(gatepane.authority.server(app.config)?)
+    defer tls.Tls.close_server(std.sync.Mutex.into_inner(move server))
     let levels = gatepane.secrets.load(app.config)?
     let people = gatepane.people.load(app.config)?
     let doors = Vec.new_linear<std.os.Fd>()
@@ -166,10 +156,10 @@ priv fn run(path: str, parts: str)
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..app.config.devboxes.len() {
-            for _k in 0..each { tasks.push_linear(fork { run_worker(app, shelf, doors[i], .Agents, app.config.devboxes[i].name) }) }
+            for _k in 0..each { tasks.push_linear(fork { run_worker(app, shelf, server, doors[i], .Agents, app.config.devboxes[i].name) }) }
         }
-        for _i in 0..WEB_WORKERS { tasks.push_linear(fork { run_worker(app, shelf, web, .Website, "") }) }
-        for _i in 0..METRICS_WORKERS { tasks.push_linear(fork { run_metrics(app, shelf, metrics) }) }
+        for _i in 0..WEB_WORKERS { tasks.push_linear(fork { run_worker(app, shelf, server, web, .Website, "") }) }
+        for _i in 0..METRICS_WORKERS { tasks.push_linear(fork { run_metrics(app, shelf, server, metrics) }) }
         for _i in 0..SENDERS { tasks.push_linear(fork { gatepane.forward.run_sender(app, shelf) }) }
         Vec.drain_with(move tasks) { move task => task.join_ok() }
     }
@@ -195,7 +185,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
         std.sys.Stdio.eprintln("Usage: gatepane [link] CONFIG.yaml [FOLDER]")
         return 2
     }
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live } {
         try {
             let parts = if args.len() == first + 2 { args[first + 1] } else { PARTS }
             if linking { print_link(args[first], parts)? } else { run(args[first], parts)? }

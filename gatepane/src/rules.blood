@@ -67,6 +67,7 @@ pub struct Route {
     pub query: std.json.Value,
     pub body_kind: BodyKind,
     pub body: std.json.Value,
+    pub patterns: gatepane.schema.Patterns,
     /// Fields of the body with fixed values. Only requests with exactly these belong to the route.
     pub marks: std.json.Value,
 }
@@ -197,7 +198,7 @@ priv fn check_query(asked: Asked, route: Route, mut problems: Vec<gatepane.schem
     }
     if route.query.is_null() { return }
     let found: Vec<gatepane.schema.Problem> = []
-    gatepane.schema.check(typed(rest.finish(), route.query), route.query, "", mut found)
+    gatepane.schema.check(typed(rest.finish(), route.query), route.query, route.patterns, "", mut found)
     for p in found { problems.push(gatepane.schema.Problem { field: "?${p.field}", message: p.message.clone() }) }
 }
 
@@ -376,7 +377,7 @@ priv fn check_body(route: Route, asked: Asked, approval: bool, data: Option<std.
     check_readable(asked)?
     let value = read_body(asked, bytes.view_of(), route.body)?
     if described {
-        if value is .Some(found) { gatepane.schema.check(found, route.body, "", mut problems) } else { problems.push(wrong_type()) }
+        if value is .Some(found) { gatepane.schema.check(found, route.body, route.patterns, "", mut problems) } else { problems.push(wrong_type()) }
     }
     value
 }

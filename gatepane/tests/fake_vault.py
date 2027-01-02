@@ -41,15 +41,12 @@ class FakeVault:
         folder.mkdir()
         self.folder = folder
         self.items: list[dict] = []
-        self.token = "first"
-        master = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), EMAIL.lower().encode(), ROUNDS)
-        self.proof = b64(hashlib.pbkdf2_hmac("sha256", master, PASSWORD.encode(), 1))
-        stretched = b"".join(hmac.digest(master, info + b"\x01", "sha256") for info in (b"enc", b"mac"))
         self.own_key, self.shared_key, self.item_key = (secrets.token_bytes(64) for _ in range(3))
         private = openssl("pkcs8", "-topk8", "-nocrypt", "-outform", "DER", data=openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"))
         (folder / "private.der").write_bytes(private)
         wrapped = openssl("pkeyutl", "-encrypt", "-inkey", str(folder / "private.der"), "-keyform", "DER", "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha1", data=self.shared_key)
-        self.profile = {"key": encrypt(self.own_key, stretched), "privateKey": encrypt(private, self.own_key), "organizations": [{"id": "org", "key": f"4.{b64(wrapped)}"}]}
+        self.profile = {"privateKey": encrypt(private, self.own_key), "organizations": [{"id": "org", "key": f"4.{b64(wrapped)}"}]}
+        self.set_kdf()
         (folder / "password").write_text(PASSWORD + "\n")
         self.ca, cert, key = make_certificate(folder, HOST)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -77,7 +74,7 @@ class FakeVault:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"])).decode()
                 if self.path == "/identity/accounts/prelogin":
-                    return self.answer(200, {"kdf": 0, "kdfIterations": ROUNDS})
+                    return self.answer(200, vault.kdf)
                 form = {name: values[0] for name, values in urllib.parse.parse_qs(body).items()}
                 if (form["username"], form["password"]) != (EMAIL.lower(), vault.proof):
                     return self.answer(400, {"error": "invalid_grant"})
@@ -87,6 +84,19 @@ class FakeVault:
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def set_kdf(self, argon2=False):
+        if argon2:
+            self.kdf = {"kdf": 1, "kdfIterations": 3, "kdfMemory": 64, "kdfParallelism": 4}
+            # Argon2id v19 test vector for PASSWORD, salt SHA256(lowercase EMAIL), 32 bytes.
+            master = bytes.fromhex("66abd0e20ac0d61945dcdf0d7ca389279aa5d0e2e44349d950bbdd2f89063825")
+        else:
+            self.kdf = {"kdf": 0, "kdfIterations": ROUNDS}
+            master = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), EMAIL.lower().encode(), ROUNDS)
+        self.proof = b64(hashlib.pbkdf2_hmac("sha256", master, PASSWORD.encode(), 1))
+        stretched = b"".join(hmac.digest(master, info + b"\x01", "sha256") for info in (b"enc", b"mac"))
+        self.profile["key"] = encrypt(self.own_key, stretched)
+        self.token = secrets.token_hex(16)
 
     def source(self, **more) -> dict:
         """Its part of Gatepane's configuration. It needs `upstreams` as well."""
